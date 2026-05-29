@@ -1,11 +1,12 @@
 """事件分析核心算法模块。
 
 实现事件定性、逻辑拆解、影响推演和不确定性量化的核心分析逻辑。
-新增：动态分析策略、思维模式检索、冲突消解。
+新增：动态分析策略、思维模式检索、冲突消解、LLM 并行调用。
 """
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from core.conflict_resolver import ConflictResolver, Conclusion
@@ -60,12 +61,14 @@ class EventAnalyzer:
         self,
         event_text: str,
         horizon: AnalysisHorizon | None = None,
+        use_parallel: bool = True,
     ) -> dict[str, Any]:
         """执行完整的事件分析。
 
         Args:
             event_text: 新闻/公告文本。
             horizon: 分析时间周期，为 None 时自动检测。
+            use_parallel: 是否启用 LLM 并行调用（默认开启）。
 
         Returns:
             结构化分析结果字典。
@@ -88,21 +91,23 @@ class EventAnalyzer:
             # 2. 检索相关思维模式（新增）
             thinking_models = self._retrieve_thinking_models(event_text)
 
-            # 3. 事件定性
-            classification = self._classify_event(
-                event_text, strategy, resource_info
-            )
+            if use_parallel:
+                # 3-5-6 并行执行：事件定性、影响推演、不确定性量化（互不依赖）
+                classification, impact, uncertainty = self._analyze_parallel(
+                    event_text, strategy, resource_info
+                )
+            else:
+                # 串行执行（兼容旧模式）
+                classification = self._classify_event(
+                    event_text, strategy, resource_info
+                )
+                impact = self._predict_impact(event_text, strategy)
+                uncertainty = self._assess_uncertainty(event_text)
 
-            # 4. 逻辑拆解（增强：传入策略和思维模式）
+            # 4. 逻辑拆解（依赖定性结果，串行执行）
             logic = self._analyze_logic(
                 event_text, strategy, thinking_models
             )
-
-            # 5. 影响推演（增强：传入策略）
-            impact = self._predict_impact(event_text, strategy)
-
-            # 6. 不确定性量化
-            uncertainty = self._assess_uncertainty(event_text)
 
             # 7. 构建结论并检测冲突（新增）
             new_conclusion = Conclusion(
@@ -141,8 +146,82 @@ class EventAnalyzer:
             logger.error(f"事件分析失败: {e}")
             raise AnalysisError(f"分析失败: {e}")
 
+    def _analyze_parallel(
+        self,
+        event_text: str,
+        strategy: Any,
+        resource_info: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        """并行执行事件定性、影响推演和不确定性量化。
+
+        这三个分析步骤互不依赖，可以并行执行以减少总耗时。
+
+        Args:
+            event_text: 事件文本。
+            strategy: 动态分析策略。
+            resource_info: 资源分类信息。
+
+        Returns:
+            (classification, impact, uncertainty) 三元组。
+        """
+        results = {}
+
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            # 提交三个并行任务
+            future_classify = executor.submit(
+                self._classify_event, event_text, strategy, resource_info
+            )
+            future_impact = executor.submit(
+                self._predict_impact, event_text, strategy
+            )
+            future_uncertainty = executor.submit(
+                self._assess_uncertainty, event_text
+            )
+
+            # 收集结果
+            for future in as_completed([future_classify, future_impact, future_uncertainty]):
+                try:
+                    future.result()
+                except Exception as e:
+                    logger.error(f"并行分析任务失败: {e}")
+
+            # 获取结果（已完成的）
+            try:
+                results["classification"] = future_classify.result(timeout=60)
+            except Exception as e:
+                logger.error(f"事件定性失败: {e}")
+                results["classification"] = {
+                    "summary": "分析失败", "sentiment": "中性", "confidence": 0.0
+                }
+
+            try:
+                results["impact"] = future_impact.result(timeout=60)
+            except Exception as e:
+                logger.error(f"影响推演失败: {e}")
+                results["impact"] = {
+                    "short_term": "分析失败",
+                    "medium_term": "分析失败",
+                    "related_sectors": [],
+                }
+
+            try:
+                results["uncertainty"] = future_uncertainty.result(timeout=60)
+            except Exception as e:
+                logger.error(f"不确定性量化失败: {e}")
+                results["uncertainty"] = {
+                    "assumptions": ["评估失败"], "risks": ["评估失败"]
+                }
+
+        return (
+            results["classification"],
+            results["impact"],
+            results["uncertainty"],
+        )
+
     def _retrieve_thinking_models(self, event_text: str) -> list[Any]:
         """检索相关的思维模式。
+
+        新增：相似度阈值过滤（score < 0.6 丢弃）。
 
         Args:
             event_text: 事件文本。
@@ -150,20 +229,31 @@ class EventAnalyzer:
         Returns:
             相关的思维模式列表。
         """
+        SIMILARITY_THRESHOLD = 0.6
+
         try:
             results = self.thinking_store.vector_store.search(
                 query=event_text,
-                top_k=5,
+                top_k=10,  # 扩大检索范围，再过滤
             )
             models = []
             for result in results:
+                # 相似度阈值过滤
+                score = result.get("score", 0.0)
+                if score < SIMILARITY_THRESHOLD:
+                    logger.debug(
+                        f"思维模式过滤: score={score:.3f} < {SIMILARITY_THRESHOLD}"
+                    )
+                    continue
+
                 try:
                     model = self.thinking_store._text_to_model(result["document"])
                     if model.is_active():
                         models.append(model)
                 except Exception:
                     continue
-            logger.info(f"检索到 {len(models)} 个相关思维模式")
+
+            logger.info(f"检索到 {len(models)} 个相关思维模式（阈值={SIMILARITY_THRESHOLD}）")
             return models
         except Exception as e:
             logger.warning(f"思维模式检索失败: {e}")

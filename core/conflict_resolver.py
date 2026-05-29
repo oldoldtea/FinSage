@@ -2,10 +2,14 @@
 
 检测新旧结论之间的冲突，永不覆盖旧结论，标记 Deprecated，
 保留历史案例，引入边界条件。
+新增：结论持久化到 SQLite。
 """
 
 import json
+import sqlite3
+import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from core.llm_provider import BaseLLM, LLMFactory
@@ -213,19 +217,194 @@ class ConflictDetector:
         return {"raw_response": response}
 
 
+class ConclusionStore:
+    """结论持久化存储。
+
+    使用 SQLite 保存结论历史，支持跨会话追溯。
+    """
+
+    def __init__(self, db_path: str | None = None) -> None:
+        """初始化存储。
+
+        Args:
+            db_path: 数据库路径，默认 ~/.cache/finsage/conclusions.db。
+        """
+        if db_path is None:
+            db_path = Path.home() / ".cache/finsage/conclusions.db"
+        self._db_path = Path(db_path)
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._init_db()
+
+    def _init_db(self) -> None:
+        """初始化数据库表结构。"""
+        with sqlite3.connect(str(self._db_path)) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS conclusions (
+                    conclusion_id TEXT PRIMARY KEY,
+                    content TEXT NOT NULL,
+                    confidence REAL NOT NULL,
+                    applicable_conditions TEXT NOT NULL,
+                    historical_cases TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    source TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_status ON conclusions(status)
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_created ON conclusions(created_at)
+            """)
+            conn.commit()
+
+    def save(self, conclusion: Conclusion) -> None:
+        """保存结论。
+
+        Args:
+            conclusion: 结论实例。
+        """
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO conclusions
+                        (conclusion_id, content, confidence, applicable_conditions,
+                         historical_cases, status, created_at, source)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            conclusion.conclusion_id,
+                            conclusion.content,
+                            conclusion.confidence,
+                            json.dumps(conclusion.applicable_conditions, ensure_ascii=False),
+                            json.dumps(conclusion.historical_cases, ensure_ascii=False),
+                            conclusion.status,
+                            conclusion.created_at,
+                            conclusion.source,
+                        ),
+                    )
+                    conn.commit()
+                    logger.debug(f"结论已保存: {conclusion.conclusion_id}")
+            except Exception as e:
+                logger.warning(f"结论保存失败: {e}")
+
+    def load(self, conclusion_id: str) -> Conclusion | None:
+        """加载指定结论。
+
+        Args:
+            conclusion_id: 结论 ID。
+
+        Returns:
+            结论实例，未找到返回 None。
+        """
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    row = conn.execute(
+                        "SELECT * FROM conclusions WHERE conclusion_id = ?",
+                        (conclusion_id,),
+                    ).fetchone()
+
+                    if row is None:
+                        return None
+
+                    return self._row_to_conclusion(row)
+            except Exception as e:
+                logger.warning(f"结论加载失败: {e}")
+                return None
+
+    def load_all(
+        self,
+        status: str | None = None,
+        source: str | None = None,
+        limit: int = 100,
+    ) -> list[Conclusion]:
+        """加载结论列表。
+
+        Args:
+            status: 按状态过滤。
+            source: 按来源过滤。
+            limit: 最大返回数量。
+
+        Returns:
+            结论列表。
+        """
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    query = "SELECT * FROM conclusions WHERE 1=1"
+                    params: list[Any] = []
+
+                    if status:
+                        query += " AND status = ?"
+                        params.append(status)
+                    if source:
+                        query += " AND source = ?"
+                        params.append(source)
+
+                    query += " ORDER BY created_at DESC LIMIT ?"
+                    params.append(limit)
+
+                    rows = conn.execute(query, params).fetchall()
+                    return [self._row_to_conclusion(row) for row in rows]
+            except Exception as e:
+                logger.warning(f"结论列表加载失败: {e}")
+                return []
+
+    @staticmethod
+    def _row_to_conclusion(row: sqlite3.Row) -> Conclusion:
+        """将数据库行转换为 Conclusion 实例。"""
+        return Conclusion(
+            conclusion_id=row[0],
+            content=row[1],
+            confidence=row[2],
+            applicable_conditions=json.loads(row[3]),
+            historical_cases=json.loads(row[4]),
+            status=row[5],
+            created_at=row[6],
+            source=row[7],
+        )
+
+    def clear(self) -> int:
+        """清空存储。
+
+        Returns:
+            删除的条目数。
+        """
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    cursor = conn.execute("DELETE FROM conclusions")
+                    conn.commit()
+                    return cursor.rowcount
+            except Exception as e:
+                logger.warning(f"结论清空失败: {e}")
+                return 0
+
+
 class ConflictResolver:
     """冲突消解器。
 
     处理新旧结论冲突，遵循"永不覆盖旧结论"原则。
+    新增：结论持久化支持。
     """
 
-    def __init__(self, detector: ConflictDetector | None = None) -> None:
+    def __init__(
+        self,
+        detector: ConflictDetector | None = None,
+        store: ConclusionStore | None = None,
+    ) -> None:
         """初始化消解器。
 
         Args:
             detector: 冲突检测器实例。
+            store: 结论存储实例，为 None 时使用内存存储。
         """
         self.detector = detector or ConflictDetector()
+        self.store = store or ConclusionStore()
 
     def resolve(
         self,
@@ -428,8 +607,36 @@ class ConflictResolver:
             })
             final_conclusions = result["conclusions"]
 
+        # 持久化所有结论
+        for c in final_conclusions:
+            self.store.save(c)
+
         return {
             "new_conclusion": new_conclusion,
             "conflict_results": results,
             "final_conclusions": final_conclusions,
         }
+
+    def save_conclusion(self, conclusion: Conclusion) -> None:
+        """保存结论到存储。
+
+        Args:
+            conclusion: 结论实例。
+        """
+        self.store.save(conclusion)
+
+    def load_history(
+        self,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[Conclusion]:
+        """加载历史结论。
+
+        Args:
+            status: 按状态过滤。
+            limit: 最大数量。
+
+        Returns:
+            结论列表。
+        """
+        return self.store.load_all(status=status, limit=limit)

@@ -396,6 +396,7 @@ class VideoProcessor:
         video_path: str | Path,
         interval_sec: int | None = None,
         output_dir: str | Path | None = None,
+        progress_callback: Any | None = None,
     ) -> list[dict[str, Any]]:
         """提取视频关键帧。
 
@@ -403,6 +404,7 @@ class VideoProcessor:
             video_path: 视频文件路径。
             interval_sec: 提取间隔（秒），为 None 时使用默认值。
             output_dir: 输出目录，为 None 时使用默认 keyframes 目录。
+            progress_callback: 进度回调函数，参数为 (current_frame, total_frames)。
 
         Returns:
             关键帧列表，每条包含 timestamp/frame_path。
@@ -454,6 +456,10 @@ class VideoProcessor:
                 saved_count += 1
 
             frame_count += 1
+
+            # 进度回调
+            if progress_callback and total_frames > 0 and frame_count % 30 == 0:
+                progress_callback(frame_count, total_frames)
 
         cap.release()
         logger.info(f"关键帧提取完成: {saved_count} 帧")
@@ -586,3 +592,57 @@ class VideoProcessor:
             for f in self.keyframes_dir.glob("*.jpg"):
                 f.unlink(missing_ok=True)
             logger.info("清理全部关键帧")
+
+    def enforce_keyframe_quota(
+        self,
+        max_files: int = 1000,
+        max_size_mb: int = 500,
+    ) -> int:
+        """强制关键帧配额管理（LRU 清理）。
+
+        当关键帧数量或总大小超过配额时，删除最旧的关键帧。
+
+        Args:
+            max_files: 最大文件数。
+            max_size_mb: 最大总大小（MB）。
+
+        Returns:
+            删除的文件数。
+        """
+        keyframe_files = list(self.keyframes_dir.glob("*.jpg"))
+        if not keyframe_files:
+            return 0
+
+        # 按修改时间排序（最旧的在前）
+        keyframe_files.sort(key=lambda f: f.stat().st_mtime)
+
+        total_size = sum(f.stat().st_size for f in keyframe_files)
+        total_size_mb = total_size / (1024 * 1024)
+
+        to_delete = 0
+        target_files = int(max_files * 0.8)
+        target_size = int(max_size_mb * 0.8 * 1024 * 1024)
+
+        # 检查是否需要清理
+        while len(keyframe_files) - to_delete > target_files or (
+            total_size > target_size and to_delete < len(keyframe_files)
+        ):
+            to_delete += 1
+
+        if to_delete == 0:
+            return 0
+
+        # 删除最旧的文件
+        deleted = 0
+        for i in range(to_delete):
+            try:
+                keyframe_files[i].unlink()
+                deleted += 1
+            except Exception:
+                pass
+
+        logger.info(
+            f"关键帧 LRU 清理: {deleted} 个文件 "
+            f"(剩余 {len(keyframe_files) - deleted} 个)"
+        )
+        return deleted
