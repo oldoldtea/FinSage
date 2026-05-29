@@ -130,13 +130,29 @@ class TestEventAnalyzer:
 
     def test_analyze_integration(self, analyzer, mock_llm):
         """测试完整分析流程。"""
+        from unittest.mock import MagicMock, patch
+
         mock_llm.complete.side_effect = [
+            # 1. resource classifier LLM fallback (classify_by_llm)
+            json.dumps({"category": "macro", "subcategory": "policy", "confidence": 0.9}),
+            # 2. _classify_event
             json.dumps({"summary": "利好", "sentiment": "利好", "confidence": 0.9}),
+            # 3. _analyze_logic
             json.dumps({"direct": "直接", "indirect": "间接", "capital": "资金"}),
+            # 4. _predict_impact
             json.dumps({"short_term": "短期", "medium_term": "中期", "related_sectors": []}),
+            # 5. _assess_uncertainty
             json.dumps({"assumptions": [], "risks": []}),
         ]
 
-        result = analyzer.analyze("某公司发布利好公告")
+        # Mock RAG and thinking store to avoid embedding model loading
+        with patch.object(analyzer, "rag", MagicMock()) as mock_rag:
+            mock_rag.augment_prompt.return_value = "mocked prompt"
+            with patch.object(analyzer, "thinking_store", MagicMock()) as mock_ts:
+                mock_ts.vector_store.search.return_value = []
+                result = analyzer.analyze("某公司发布利好公告")
+
         assert result["sentiment"] == "利好"
         assert result["confidence"] == 0.9
+        assert "strategy" in result
+        assert "horizon" in result

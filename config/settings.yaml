@@ -62,3 +62,32 @@ analysis:
   top_k_retrieval: 5
   confidence_threshold: 0.7
   max_context_length: 4000
+  # 动态分析策略权重
+  default_horizon: "unknown"
+  short_term:
+    macro_weight: 0.3
+    technical_weight: 0.7
+    alternative_weight: 0.0
+  medium_term:
+    macro_weight: 0.5
+    technical_weight: 0.5
+    alternative_weight: 0.0
+  long_term:
+    macro_weight: 0.8
+    technical_weight: 0.2
+    alternative_weight: 0.0
+
+# 资源分类配置
+classification:
+  keyword_confidence_threshold: 0.8
+  use_llm_fallback: true
+
+# 思维模式存储
+thinking_models:
+  collection_name: "thinking_models"
+  max_historical_cases: 10
+
+# 冲突消解
+conflict_resolution:
+  auto_resolve: true
+  preserve_history: true

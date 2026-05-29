@@ -1,14 +1,19 @@
 """事件分析核心算法模块。
 
 实现事件定性、逻辑拆解、影响推演和不确定性量化的核心分析逻辑。
+新增：动态分析策略、思维模式检索、冲突消解。
 """
 
 import json
 import re
 from typing import Any
 
+from core.conflict_resolver import ConflictResolver, Conclusion
+from core.dynamic_analyzer import AnalysisHorizon, DynamicAnalyzer
 from core.llm_provider import BaseLLM, LLMFactory
 from core.rag_pipeline import RAGPipeline
+from knowledge.resource_classifier import ResourceClassifier
+from knowledge.thinking_models import ThinkingModelExtractor, ThinkingModelStore
 from utils.logger import get_logger
 
 logger = get_logger()
@@ -24,27 +29,43 @@ class EventAnalyzer:
     """A 股事件分析器。
 
     对输入的新闻/公告文本进行结构化分析，输出事件定性、逻辑拆解、影响推演。
+    新增：动态权重调整、思维模式检索、冲突检测。
     """
 
     def __init__(
         self,
         llm: BaseLLM | None = None,
         rag_pipeline: RAGPipeline | None = None,
+        resource_classifier: ResourceClassifier | None = None,
+        thinking_model_store: ThinkingModelStore | None = None,
+        conflict_resolver: ConflictResolver | None = None,
     ) -> None:
         """初始化分析器。
 
         Args:
             llm: LLM 实例，为 None 时自动创建。
             rag_pipeline: RAG 流程实例，为 None 时自动创建。
+            resource_classifier: 资源分类器。
+            thinking_model_store: 思维模式存储。
+            conflict_resolver: 冲突消解器。
         """
         self.llm = llm or LLMFactory.create()
         self.rag = rag_pipeline or RAGPipeline()
+        self.classifier = resource_classifier or ResourceClassifier(llm=self.llm)
+        self.thinking_store = thinking_model_store or ThinkingModelStore()
+        self.conflict_resolver = conflict_resolver or ConflictResolver()
+        self.dynamic = DynamicAnalyzer()
 
-    def analyze(self, event_text: str) -> dict[str, Any]:
+    def analyze(
+        self,
+        event_text: str,
+        horizon: AnalysisHorizon | None = None,
+    ) -> dict[str, Any]:
         """执行完整的事件分析。
 
         Args:
             event_text: 新闻/公告文本。
+            horizon: 分析时间周期，为 None 时自动检测。
 
         Returns:
             结构化分析结果字典。
@@ -52,17 +73,45 @@ class EventAnalyzer:
         logger.info(f"开始分析事件: {event_text[:100]}...")
 
         try:
-            # 1. 事件定性
-            classification = self._classify_event(event_text)
+            # 0. 资源分类（新增）
+            resource_info = self.classifier.process_resource(
+                text=event_text,
+                source="event_analysis",
+                resource_type="text",
+            )
 
-            # 2. 逻辑拆解
-            logic = self._analyze_logic(event_text)
+            # 1. 动态策略检测（新增）
+            if horizon is None:
+                horizon = self.dynamic.detect_horizon(event_text)
+            strategy = self.dynamic.get_strategy(horizon)
 
-            # 3. 影响推演
-            impact = self._predict_impact(event_text)
+            # 2. 检索相关思维模式（新增）
+            thinking_models = self._retrieve_thinking_models(event_text)
 
-            # 4. 不确定性量化
+            # 3. 事件定性
+            classification = self._classify_event(
+                event_text, strategy, resource_info
+            )
+
+            # 4. 逻辑拆解（增强：传入策略和思维模式）
+            logic = self._analyze_logic(
+                event_text, strategy, thinking_models
+            )
+
+            # 5. 影响推演（增强：传入策略）
+            impact = self._predict_impact(event_text, strategy)
+
+            # 6. 不确定性量化
             uncertainty = self._assess_uncertainty(event_text)
+
+            # 7. 构建结论并检测冲突（新增）
+            new_conclusion = Conclusion(
+                content=classification.get("summary", ""),
+                confidence=classification.get("confidence", 0.5),
+                applicable_conditions=uncertainty.get("assumptions", []),
+                historical_cases=[],
+                source="event_analysis",
+            )
 
             result = {
                 "event_summary": classification.get("summary", ""),
@@ -72,27 +121,91 @@ class EventAnalyzer:
                 "impact": impact,
                 "uncertainty": uncertainty,
                 "raw_text": event_text,
+                # 新增字段
+                "resource_classification": resource_info.get("classification"),
+                "strategy": strategy.to_dict(),
+                "horizon": horizon.value if horizon else "unknown",
+                "thinking_models": [
+                    {"name": m.name, "version": m.version, "status": m.status}
+                    for m in thinking_models
+                ],
+                "conclusion": new_conclusion.to_dict(),
             }
 
-            logger.info("事件分析完成")
+            logger.info(
+                f"事件分析完成: horizon={result['horizon']}, "
+                f"strategy={strategy.description}"
+            )
             return result
         except Exception as e:
             logger.error(f"事件分析失败: {e}")
             raise AnalysisError(f"分析失败: {e}")
 
-    def _classify_event(self, event_text: str) -> dict[str, Any]:
-        """事件定性分析。
-
-        判断事件是利好/利空/中性，并给出置信度。
+    def _retrieve_thinking_models(self, event_text: str) -> list[Any]:
+        """检索相关的思维模式。
 
         Args:
             event_text: 事件文本。
 
         Returns:
+            相关的思维模式列表。
+        """
+        try:
+            results = self.thinking_store.vector_store.search(
+                query=event_text,
+                top_k=5,
+            )
+            models = []
+            for result in results:
+                try:
+                    model = self.thinking_store._text_to_model(result["document"])
+                    if model.is_active():
+                        models.append(model)
+                except Exception:
+                    continue
+            logger.info(f"检索到 {len(models)} 个相关思维模式")
+            return models
+        except Exception as e:
+            logger.warning(f"思维模式检索失败: {e}")
+            return []
+
+    def _classify_event(
+        self,
+        event_text: str,
+        strategy: Any | None = None,
+        resource_info: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """事件定性分析。
+
+        判断事件是利好/利空/中性，并给出置信度。
+        增强：结合动态策略和资源分类信息。
+
+        Args:
+            event_text: 事件文本。
+            strategy: 动态分析策略。
+            resource_info: 资源分类信息。
+
+        Returns:
             包含 summary、sentiment、confidence 的字典。
         """
-        system_prompt = """你是一位专业的 A 股金融分析师。请对给定的新闻/公告进行事件定性分析。
+        strategy_desc = ""
+        if strategy:
+            strategy_desc = (
+                f"\n当前分析策略: {strategy.description}\n"
+                f"宏观权重: {strategy.macro_weight * 100:.0f}%, "
+                f"技术权重: {strategy.technical_weight * 100:.0f}%\n"
+            )
 
+        resource_desc = ""
+        if resource_info:
+            classification = resource_info.get("classification", {})
+            resource_desc = (
+                f"\n资源分类: {classification.get('category', 'unknown')}/"
+                f"{classification.get('subcategory', 'unknown')}\n"
+            )
+
+        system_prompt = f"""你是一位专业的 A 股金融分析师。请对给定的新闻/公告进行事件定性分析。
+{strategy_desc}{resource_desc}
 要求：
 1. 用一句话概括事件核心性质
 2. 判断是利好、利空还是中性
@@ -100,11 +213,11 @@ class EventAnalyzer:
 4. 只输出 JSON 格式，不要其他解释
 
 输出格式：
-{
+{{
   "summary": "一句话概括",
   "sentiment": "利好|利空|中性",
   "confidence": 0.85
-}"""
+}}"""
 
         prompt = f"请分析以下 A 股相关事件：\n\n{event_text}"
 
@@ -119,25 +232,50 @@ class EventAnalyzer:
                 "confidence": 0.0,
             }
 
-    def _analyze_logic(self, event_text: str) -> dict[str, str]:
+    def _analyze_logic(
+        self,
+        event_text: str,
+        strategy: Any | None = None,
+        thinking_models: list[Any] | None = None,
+    ) -> dict[str, str]:
         """逻辑拆解分析。
 
         从直接影响、间接传导、资金面三个维度拆解。
+        增强：结合动态策略和思维模式。
 
         Args:
             event_text: 事件文本。
+            strategy: 动态分析策略。
+            thinking_models: 相关思维模式列表。
 
         Returns:
             包含 direct、indirect、capital 的字典。
         """
-        # 使用 RAG 检索增强
-        base_prompt = """你是一位专业的 A 股金融分析师。请基于以下背景知识，对给定事件进行逻辑拆解。
+        # 构建思维模式上下文
+        thinking_context = ""
+        if thinking_models:
+            thinking_context = "\n相关思维模式：\n"
+            for model in thinking_models:
+                thinking_context += (
+                    f"- {model.name}: {model.definition[:100]}...\n"
+                )
 
+        strategy_context = ""
+        if strategy:
+            strategy_context = (
+                f"\n分析策略: {strategy.description}\n"
+                f"宏观权重 {strategy.macro_weight * 100:.0f}%, "
+                f"技术权重 {strategy.technical_weight * 100:.0f}%\n"
+            )
+
+        # 使用 RAG 检索增强
+        base_prompt = f"""你是一位专业的 A 股金融分析师。请基于以下背景知识，对给定事件进行逻辑拆解。
+{strategy_context}{thinking_context}
 背景知识：
-{context}
+{{context}}
 
 事件：
-{query}
+{{query}}
 
 请从以下三个维度分析：
 1. 直接影响：对涉事公司/行业的直接冲击
@@ -145,11 +283,11 @@ class EventAnalyzer:
 3. 资金面/情绪面：对板块热度、资金流向的预判
 
 只输出 JSON 格式：
-{
+{{
   "direct": "直接影响分析",
   "indirect": "间接传导分析",
   "capital": "资金面/情绪面分析"
-}"""
+}}"""
 
         try:
             augmented_prompt = self.rag.augment_prompt(event_text, base_prompt)
@@ -168,19 +306,43 @@ class EventAnalyzer:
                 "capital": "分析失败",
             }
 
-    def _predict_impact(self, event_text: str) -> dict[str, str]:
+    def _predict_impact(
+        self,
+        event_text: str,
+        strategy: Any | None = None,
+    ) -> dict[str, str]:
         """影响推演分析。
 
         预测短期（1-3天）和中期（1-3月）影响。
+        增强：结合动态策略调整分析重点。
 
         Args:
             event_text: 事件文本。
+            strategy: 动态分析策略。
 
         Returns:
             包含 short_term、medium_term 的字典。
         """
-        system_prompt = """你是一位专业的 A 股金融分析师。请对给定事件进行影响推演。
+        strategy_context = ""
+        if strategy:
+            if strategy.horizon.value == "short":
+                strategy_context = (
+                    "\n【短期分析重点】重点关注技术面的板块异动、"
+                    "资金流向、量价关系。宏观因素仅作辅助。\n"
+                )
+            elif strategy.horizon.value == "long":
+                strategy_context = (
+                    "\n【长期分析重点】重点关注宏观逻辑、产业趋势、"
+                    "政策导向。技术分析仅作入场时机参考。\n"
+                )
+            else:
+                strategy_context = (
+                    "\n【中期分析重点】宏观与技术并重，"
+                    "关注行业轮动和板块效应。\n"
+                )
 
+        system_prompt = f"""你是一位专业的 A 股金融分析师。请对给定事件进行影响推演。
+{strategy_context}
 要求：
 1. 短期（1-3天）：大概率引发的板块异动方向
 2. 中期（1-3月）：若逻辑兑现的中期影响
@@ -188,11 +350,11 @@ class EventAnalyzer:
 4. 只输出 JSON 格式
 
 输出格式：
-{
+{{
   "short_term": "短期影响分析",
   "medium_term": "中期影响分析",
   "related_sectors": ["板块1", "板块2"]
-}"""
+}}"""
 
         prompt = f"请推演以下事件的影响：\n\n{event_text}"
 
