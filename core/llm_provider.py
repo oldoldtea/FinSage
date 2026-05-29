@@ -313,6 +313,24 @@ class BaseLLM(ABC):
         """实际执行对话生成（子类实现）。"""
         ...
 
+    def chat_stream(
+        self,
+        messages: list[dict[str, str]],
+        **kwargs: Any,
+    ) -> Any:
+        """流式对话生成（默认回退到非流式）。
+
+        Args:
+            messages: 消息列表。
+            **kwargs: 额外参数。
+
+        Yields:
+            文本片段。
+        """
+        # 默认实现：非流式，一次性返回
+        response = self.chat(messages, **kwargs)
+        yield response
+
     def chat(self, messages: list[dict[str, str]], **kwargs: Any) -> str:
         """执行对话生成（带缓存）。
 
@@ -458,6 +476,67 @@ class KimiLLM(BaseLLM):
         content = data["choices"][0]["message"]["content"]
         logger.info(f"Kimi API 调用成功，生成 {len(content)} 字符")
         return content.strip()
+
+    def chat_stream(
+        self,
+        messages: list[dict[str, str]],
+        **kwargs: Any,
+    ) -> Any:
+        """流式对话生成（SSE）。
+
+        Args:
+            messages: 消息列表。
+            **kwargs: 额外参数。
+
+        Yields:
+            文本片段。
+        """
+        if not self.api_key or self.api_key == "your_kimi_api_key_here":
+            raise LLMError("Kimi API Key 未配置")
+
+        url = f"{self.base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": kwargs.get("model", self.model),
+            "messages": messages,
+            "temperature": kwargs.get("temperature", self.temperature),
+            "max_tokens": kwargs.get("max_tokens", self.max_tokens),
+            "stream": True,
+        }
+
+        try:
+            response = requests.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=self.timeout,
+                stream=True,
+            )
+            response.raise_for_status()
+
+            for line in response.iter_lines():
+                if not line:
+                    continue
+                line = line.decode("utf-8")
+                if line.startswith("data: "):
+                    data = line[6:]
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                        delta = chunk.get("choices", [{}])[0].get("delta", {})
+                        content = delta.get("content", "")
+                        if content:
+                            yield content
+                    except json.JSONDecodeError:
+                        continue
+
+        except requests.exceptions.RequestException as e:
+            logger.error(f"Kimi 流式 API 请求失败: {e}")
+            raise LLMError(f"流式请求失败: {e}")
 
 
 class LocalLLM(BaseLLM):
