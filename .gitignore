@@ -1,0 +1,86 @@
+# Environment variables
+.env
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# ChromaDB
+chroma_db/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+logs/
+
+# Test coverage
+.coverage
+htmlcov/
+.pytest_cache/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local model files
+models/
+*.gguf
+
+# Video processing artifacts
+keyframes/
+temp_audio/
+temp_video/
+*.wav
+
+# Whisper model cache
+whisper_models/
+
+# pip install artifacts
+=*.0
+=*.1
+=*.2
+=*.3
+=*.4
+=*.5
+=*.6
+=*.7
+=*.8
+=*.9
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# mypy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# pytype
+.pytype/
+
+# Cython debug symbols
+cython_debug/
+
+# Temporary files
+*.tmp
+*.bak
+*.orig
