@@ -121,6 +121,79 @@ class Settings:
         """获取免责声明。"""
         return self.get("app.disclaimer", "本分析仅供参考，不构成投资建议。")
 
+    # --- 存储优化配置 ---
+
+    @property
+    def vector_db_batch_size(self) -> int:
+        """向量库批量写入大小。"""
+        return self.get("knowledge.vector_db.batch_size", 1000)
+
+    @property
+    def vector_db_embed_chunk_size(self) -> int:
+        """流式编码 chunk 大小。"""
+        return self.get("knowledge.vector_db.embed_chunk_size", 500)
+
+    @property
+    def vector_db_doc_quota(self) -> int:
+        """文档数量配额。"""
+        return self.get("knowledge.vector_db.doc_quota", 0)
+
+    @property
+    def indexer_batch_size(self) -> int:
+        """索引器批量大小。"""
+        return self.get("knowledge.indexer.index_batch_size", 2000)
+
+    @property
+    def indexer_checkpoint_interval(self) -> int:
+        """索引器断点保存间隔。"""
+        return self.get("knowledge.indexer.checkpoint_interval", 10)
+
+    @property
+    def embedder_cache_enabled(self) -> bool:
+        """Embedding 缓存是否启用。"""
+        return self.get("knowledge.embedder_cache.enabled", True)
+
+    @property
+    def embedder_cache_batch_size(self) -> int:
+        """Embedding 缓存批大小。"""
+        return self.get("knowledge.embedder_cache.batch_size", 50)
+
+    @property
+    def embedder_cache_flush_interval(self) -> int:
+        """Embedding 缓存刷新间隔。"""
+        return self.get("knowledge.embedder_cache.flush_interval", 30)
+
+    @property
+    def embedder_cache_max_entries(self) -> int:
+        """Embedding 缓存最大条目数。"""
+        return self.get("knowledge.embedder_cache.max_entries", 100000)
+
+    @property
+    def embedder_cache_max_size_gb(self) -> int:
+        """Embedding 缓存最大大小（GB）。"""
+        return self.get("knowledge.embedder_cache.max_size_gb", 10)
+
+    @property
+    def data_cache_enabled(self) -> bool:
+        """数据缓存是否启用。"""
+        return self.get("data_cache.enabled", True)
+
+    @property
+    def data_cache_db_path(self) -> str | None:
+        """数据缓存数据库路径。"""
+        path = self.get("data_cache.db_path", "")
+        return path if path else None
+
+    @property
+    def data_cache_ttl(self) -> int:
+        """数据缓存默认 TTL。"""
+        return self.get("data_cache.default_ttl", 300)
+
+    @property
+    def data_cache_max_entries(self) -> int:
+        """数据缓存最大条目数。"""
+        return self.get("data_cache.max_entries", 10000)
+
 
 # 全局配置实例
 settings = Settings()

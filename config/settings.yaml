@@ -38,6 +38,11 @@ knowledge:
     provider: "chromadb"
     path: "${CHROMA_DB_PATH:./chroma_db}"
     collection_name: "${CHROMA_COLLECTION_NAME:financial_knowledge}"
+    # 批量写入配置
+    batch_size: 1000
+    embed_chunk_size: 500
+    # 文档数量配额，0 表示无限制
+    doc_quota: 0
   embedding:
     model: "${EMBEDDING_MODEL:BAAI/bge-large-zh}"
     device: "${EMBEDDING_DEVICE:cpu}"
@@ -46,6 +51,23 @@ knowledge:
     chunk_size: 512
     chunk_overlap: 50
     semantic_split: true
+    # 批量索引配置
+    index_batch_size: 2000
+    checkpoint_interval: 10
+  # Embedding 磁盘缓存配置
+  embedder_cache:
+    enabled: true
+    batch_size: 50
+    flush_interval: 30
+    max_entries: 100000
+    max_size_gb: 10
+
+# 数据采集缓存配置
+data_cache:
+  enabled: true
+  db_path: "${DATA_CACHE_PATH:}"
+  default_ttl: 300
+  max_entries: 10000
 
 video:
   whisper_model_size: "${WHISPER_MODEL_SIZE:base}"
