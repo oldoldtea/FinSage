@@ -596,7 +596,8 @@ class ConflictResolver:
             批量消解结果。
         """
         results = []
-        final_conclusions = [new_conclusion]
+        # 使用 dict 按 conclusion_id 去重，确保所有修改过的历史结论都被保留
+        all_conclusions: dict[str, Conclusion] = {new_conclusion.conclusion_id: new_conclusion}
 
         for old in conclusions:
             result = self.resolve(old, new_conclusion)
@@ -605,7 +606,11 @@ class ConflictResolver:
                 "detection": result["detection"],
                 "action": result["action"],
             })
-            final_conclusions = result["conclusions"]
+            # 收集本轮 resolve 返回的所有结论（去重）
+            for c in result["conclusions"]:
+                all_conclusions[c.conclusion_id] = c
+
+        final_conclusions = list(all_conclusions.values())
 
         # 持久化所有结论
         for c in final_conclusions:

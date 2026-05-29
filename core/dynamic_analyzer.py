@@ -141,13 +141,58 @@ class DynamicAnalyzer:
     def get_strategy(cls, horizon: AnalysisHorizon) -> AnalysisStrategy:
         """获取指定周期的策略。
 
+        优先从策略进化存储加载优化后的策略。
+
         Args:
             horizon: 时间周期。
 
         Returns:
             对应的分析策略。
         """
+        # 尝试加载优化后的策略
+        try:
+            from core.cognitive_iterator import StrategyEvolutionStore
+
+            store = StrategyEvolutionStore()
+            optimized = store.get_latest(horizon.value)
+            if optimized:
+                logger.info(
+                    f"使用优化策略: {horizon.value} "
+                    f"macro={optimized['macro_weight']:.2f} "
+                    f"technical={optimized['technical_weight']:.2f}"
+                )
+                return AnalysisStrategy(
+                    horizon=horizon,
+                    macro_weight=optimized["macro_weight"],
+                    technical_weight=optimized["technical_weight"],
+                    alternative_weight=optimized["alternative_weight"],
+                    description=f"优化策略({horizon.value}): 基于验证数据动态调整",
+                )
+        except Exception as e:
+            logger.debug(f"加载优化策略失败: {e}")
+
         return cls.STRATEGIES.get(horizon, cls.STRATEGIES[AnalysisHorizon.UNKNOWN])
+
+    @classmethod
+    def get_strategy_by_horizon_str(cls, horizon_str: str) -> AnalysisStrategy | None:
+        """通过字符串获取策略。
+
+        Args:
+            horizon_str: 时间周期字符串（short/medium/long/unknown）。
+
+        Returns:
+            分析策略，未找到返回 None。
+        """
+        mapping = {
+            "short": AnalysisHorizon.SHORT_TERM,
+            "medium": AnalysisHorizon.MEDIUM_TERM,
+            "long": AnalysisHorizon.LONG_TERM,
+            "unknown": AnalysisHorizon.UNKNOWN,
+        }
+        horizon = mapping.get(horizon_str)
+        if horizon is None:
+            return None
+        return cls.STRATEGIES.get(horizon)
 
     @classmethod
     def build_prompt(

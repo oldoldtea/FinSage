@@ -113,3 +113,15 @@ thinking_models:
 conflict_resolution:
   auto_resolve: true
   preserve_history: true
+
+# 认知迭代引擎配置
+cognitive_iteration:
+  enabled: true
+  learning_rate: 0.1              # 思维模式置信度学习率 (0-1)
+  confidence_calibration: true    # 是否启用置信度校准
+  strategy_optimization: true     # 是否启用策略优化
+  min_samples_for_optimization: 30 # 策略优化最小样本数
+  max_historical_cases: 20        # 思维模式保留的最大历史案例数
+  model_suspend_threshold: 0.3    # 思维模式挂起阈值 (confidence < 此值时挂起)
+  auto_iterate_on_verify: true    # 验证后是否自动触发迭代
+  batch_interval_minutes: 60      # 定时批量迭代间隔 (分钟)

@@ -18,7 +18,9 @@ from core.conflict_resolver import ConflictResolver, Conclusion
 from core.dynamic_analyzer import AnalysisHorizon, DynamicAnalyzer
 from core.llm_provider import BaseLLM, LLMFactory
 from core.rag_pipeline import RAGPipeline
+from core.verification import PredictionExtractor, VerificationStore
 from data.collector import DataCollector
+from data.result_store import AnalysisResult, ResultStore
 from knowledge.resource_classifier import ResourceClassifier
 from knowledge.thinking_models import ThinkingModelExtractor, ThinkingModelStore
 from utils.logger import get_logger
@@ -153,7 +155,9 @@ class EventAnalysisAgent:
         resource_classifier: ResourceClassifier | None = None,
         thinking_model_store: ThinkingModelStore | None = None,
         conflict_resolver: ConflictResolver | None = None,
+        result_store: ResultStore | None = None,
         use_result_cache: bool = True,
+        auto_save_results: bool = True,
     ) -> None:
         """初始化 Agent。
 
@@ -165,7 +169,9 @@ class EventAnalysisAgent:
             resource_classifier: 资源分类器。
             thinking_model_store: 思维模式存储。
             conflict_resolver: 冲突消解器。
+            result_store: 分析结果存储实例。
             use_result_cache: 是否启用结果缓存。
+            auto_save_results: 是否自动保存分析结果到 ResultStore。
         """
         self.llm = llm or LLMFactory.create()
         self.analyzer = analyzer or EventAnalyzer(llm=self.llm)
@@ -174,14 +180,21 @@ class EventAnalysisAgent:
         self.classifier = resource_classifier or ResourceClassifier(llm=self.llm)
         self.thinking_store = thinking_model_store or ThinkingModelStore()
         self.conflict_resolver = conflict_resolver or ConflictResolver()
+        self.result_store = result_store or ResultStore()
         self.dynamic = DynamicAnalyzer()
         self._result_cache = ResultCache() if use_result_cache else None
+        self._auto_save = auto_save_results
+        self._prediction_extractor = PredictionExtractor()
+
+        # 认知迭代引擎
+        self._init_cognitive_iterator()
 
     def analyze_event(
         self,
         event_text: str,
         use_rag: bool = True,
         horizon: AnalysisHorizon | None = None,
+        stock_code: str = "",
     ) -> dict[str, Any]:
         """分析单个事件。
 
@@ -189,6 +202,7 @@ class EventAnalysisAgent:
             event_text: 新闻/公告文本。
             use_rag: 是否启用 RAG 检索增强。
             horizon: 分析时间周期，为 None 时自动检测。
+            stock_code: 相关股票代码（用于结果保存）。
 
         Returns:
             包含分析结果和元数据的字典。
@@ -213,14 +227,24 @@ class EventAnalysisAgent:
         logger.info(f"Agent 开始分析事件 ({len(cleaned_text)} 字符)")
 
         try:
-            # 执行分析（传入时间周期）
-            result = self.analyzer.analyze(cleaned_text, horizon=horizon)
+            # 执行分析（传入时间周期和 RAG 开关）
+            result = self.analyzer.analyze(cleaned_text, horizon=horizon, use_rag=use_rag)
 
             # 格式化输出
             formatted = self.analyzer.format_output(result)
 
             elapsed = time.time() - start_time
             logger.info(f"Agent 分析完成，耗时 {elapsed:.2f} 秒")
+
+            # 【新增】自动保存分析结果到 ResultStore
+            result_id = ""
+            if self._auto_save:
+                result_id = self._save_analysis_result(
+                    cleaned_text, result, elapsed, stock_code=stock_code
+                )
+
+            # 【新增】提取并保存预测信号用于后续验证
+            self._extract_and_save_predictions(result, result_id)
 
             response = {
                 "success": True,
@@ -229,6 +253,7 @@ class EventAnalysisAgent:
                 "elapsed_seconds": round(elapsed, 2),
                 "strategy": result.get("strategy"),
                 "horizon": result.get("horizon"),
+                "result_id": result_id,
                 "disclaimer": "本分析仅供参考，不构成投资建议。投资有风险，入市需谨慎。",
             }
 
@@ -281,8 +306,8 @@ class EventAnalysisAgent:
                 logger.warning(f"获取行情失败: {e}")
                 context_data["quote_error"] = str(e)
 
-        # 执行分析
-        analysis_result = self.analyze_event(event_text)
+        # 执行分析（传入股票代码用于结果保存）
+        analysis_result = self.analyze_event(event_text, stock_code=stock_code)
 
         # 合并结果
         result = {
@@ -497,6 +522,275 @@ class EventAnalysisAgent:
 
         logger.info(f"分析结果已导出: {path} (格式: {format})")
         return str(path)
+
+    def _save_analysis_result(
+        self,
+        event_text: str,
+        result: dict[str, Any],
+        elapsed: float,
+        stock_code: str = "",
+    ) -> str:
+        """保存分析结果到 ResultStore。
+
+        Args:
+            event_text: 事件文本。
+            result: 分析结果字典。
+            elapsed: 分析耗时。
+            stock_code: 相关股票代码。
+
+        Returns:
+            保存的分析结果 ID。
+        """
+        try:
+            analysis_result = AnalysisResult(
+                event_text=event_text,
+                sentiment=result.get("sentiment", "中性"),
+                confidence=result.get("confidence", 0.0),
+                horizon=result.get("horizon", "unknown"),
+                stock_code=stock_code,
+                strategy=result.get("strategy"),
+                logic=result.get("logic"),
+                impact=result.get("impact"),
+                uncertainty=result.get("uncertainty"),
+                thinking_models=result.get("thinking_models"),
+                raw_result=result,
+                elapsed_seconds=round(elapsed, 2),
+            )
+            self.result_store.save(analysis_result)
+            logger.debug(f"分析结果已保存: {analysis_result.result_id}")
+            return analysis_result.result_id
+        except Exception as e:
+            logger.warning(f"自动保存分析结果失败: {e}")
+            return ""
+
+    def _extract_and_save_predictions(
+        self, result: dict[str, Any], result_id: str = ""
+    ) -> None:
+        """提取预测信号并保存到验证存储。
+
+        Args:
+            result: 分析结果字典。
+            result_id: 关联的分析结果 ID。
+        """
+        try:
+            predictions = self._prediction_extractor.extract_all(result)
+            if not result_id:
+                logger.debug(f"预测信号已提取（无 result_id，跳过保存）: {predictions}")
+                return
+
+            direction_pred = predictions.get("direction_prediction")
+            if not direction_pred:
+                logger.debug("未提取到方向预测信号，跳过保存")
+                return
+
+            # 保存到验证存储（待验证状态）
+            vstore = VerificationStore()
+            sector_pred = predictions.get("sector_prediction") or {}
+            event_text = result.get("event_summary", "")
+
+            # 构建待验证的预测记录
+            from core.verification import (
+                Direction,
+                DirectionPrediction,
+                VerificationResult,
+                VerificationStatus,
+            )
+
+            pred = DirectionPrediction(
+                direction=Direction(
+                    direction_pred["direction"]
+                    if direction_pred["direction"] != "unknown"
+                    else "neutral"
+                ),
+                confidence=direction_pred.get("confidence", 0.5),
+                time_horizon=direction_pred.get("time_horizon", "unknown"),
+            )
+            pending = VerificationResult(
+                status=VerificationStatus.PENDING,
+                predicted_direction=pred.direction,
+                actual_direction=Direction.UNKNOWN,
+                details=f"等待验证，时间窗口: {pred.time_horizon}",
+            )
+
+            vstore.save(
+                result_id=result_id,
+                event_text=event_text,
+                prediction=direction_pred,
+                verification=pending,
+                predicted_sectors=sector_pred.get("sectors", []),
+            )
+            logger.debug(f"预测信号已保存到验证存储: {result_id}")
+        except Exception as e:
+            logger.warning(f"提取预测信号失败: {e}")
+
+    def _init_cognitive_iterator(self) -> None:
+        """初始化认知迭代引擎（延迟加载，避免循环导入）。"""
+        try:
+            from core.cognitive_iterator import CognitiveIterator
+
+            self._cognitive_iterator = CognitiveIterator(
+                result_store=self.result_store,
+                thinking_model_store=self.thinking_store,
+                conflict_resolver=self.conflict_resolver,
+            )
+            logger.info("认知迭代引擎已集成到 Agent")
+        except Exception as e:
+            logger.warning(f"认知迭代引擎初始化失败: {e}")
+            self._cognitive_iterator = None
+
+    def verify_analysis(
+        self,
+        result_id: str,
+        actual_direction: str,
+        actual_return: float = 0.0,
+    ) -> dict[str, Any]:
+        """对历史分析结果进行人工验证。
+
+        验证完成后自动触发认知迭代（如启用）。
+
+        Args:
+            result_id: 分析结果 ID。
+            actual_direction: 实际方向（bullish/bearish/neutral）。
+            actual_return: 实际收益率。
+
+        Returns:
+            验证结果（含迭代结果）。
+        """
+        from core.verification import Direction, MarketVerifier, VerificationResult, VerificationStatus
+
+        try:
+            # 获取历史分析结果
+            analysis_result = self.result_store.get(result_id)
+            if not analysis_result:
+                return {"success": False, "error": f"未找到分析结果: {result_id}"}
+
+            # 提取预测信号
+            predictions = self._prediction_extractor.extract_all(analysis_result.raw_result)
+            direction_pred = predictions.get("direction_prediction") if predictions else None
+
+            if not direction_pred:
+                return {"success": False, "error": "无法提取预测信号"}
+
+            # 创建预测对象
+            pred = Direction(
+                direction_pred["direction"]
+                if direction_pred["direction"] != "unknown"
+                else "neutral"
+            )
+            prediction = type("obj", (object,), {
+                "direction": pred,
+                "confidence": direction_pred.get("confidence", 0.5),
+                "time_horizon": direction_pred.get("time_horizon", "unknown"),
+            })()
+
+            # 执行验证
+            actual = Direction(actual_direction)
+            verifier = MarketVerifier()
+            verification = verifier.verify_with_manual_input(
+                prediction, actual, actual_return
+            )
+
+            # 保存验证结果
+            vstore = VerificationStore()
+            sector_pred = predictions.get("sector_prediction") or {}
+            vstore.save(
+                result_id=result_id,
+                event_text=analysis_result.event_text,
+                prediction=direction_pred,
+                verification=verification,
+                stock_code=analysis_result.stock_code,
+                predicted_sectors=sector_pred.get("sectors", []),
+            )
+
+            # 【认知迭代】验证后自动触发迭代
+            iteration_result = None
+            if self._cognitive_iterator and self._cognitive_iterator.auto_iterate:
+                iteration_result = self._cognitive_iterator.iterate(result_id)
+                logger.info(f"认知迭代完成: {result_id}")
+
+            result = {
+                "success": True,
+                "result_id": result_id,
+                "predicted": direction_pred["direction"],
+                "actual": actual_direction,
+                "status": verification.status.value,
+                "actual_return": actual_return,
+                "details": verification.details,
+            }
+            if iteration_result:
+                result["cognitive_iteration"] = iteration_result
+
+            return result
+        except Exception as e:
+            logger.error(f"验证分析结果失败: {e}")
+            return {"success": False, "error": str(e)}
+
+    def run_cognitive_iteration(self, result_id: str | None = None) -> dict[str, Any]:
+        """手动触发认知迭代。
+
+        Args:
+            result_id: 指定分析结果 ID，为 None 时执行批量迭代。
+
+        Returns:
+            迭代结果。
+        """
+        if not self._cognitive_iterator:
+            return {"success": False, "error": "认知迭代引擎未初始化"}
+
+        if result_id:
+            return self._cognitive_iterator.iterate(result_id)
+        return self._cognitive_iterator.batch_iterate()
+
+    def get_cognitive_iteration_stats(self) -> dict[str, Any]:
+        """获取认知迭代统计信息。"""
+        if not self._cognitive_iterator:
+            return {"error": "认知迭代引擎未初始化"}
+        return self._cognitive_iterator.get_iteration_stats()
+
+    def get_analysis_history(
+        self,
+        sentiment: str | None = None,
+        horizon: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """获取分析历史。
+
+        Args:
+            sentiment: 按情感过滤。
+            horizon: 按时间周期过滤。
+            limit: 最大数量。
+
+        Returns:
+            分析历史列表。
+        """
+        try:
+            results = self.result_store.query(
+                sentiment=sentiment,
+                horizon=horizon,
+                limit=limit,
+            )
+            return [r.to_dict() for r in results]
+        except Exception as e:
+            logger.error(f"获取分析历史失败: {e}")
+            return []
+
+    def get_verification_stats(self, horizon: str | None = None) -> dict[str, Any]:
+        """获取验证统计信息。
+
+        Args:
+            horizon: 按时间周期过滤。
+
+        Returns:
+            统计字典。
+        """
+        from core.verification import VerificationStore
+
+        try:
+            vstore = VerificationStore()
+            return vstore.get_stats(time_horizon=horizon)
+        except Exception as e:
+            logger.error(f"获取验证统计失败: {e}")
+            return {"error": str(e)}
 
     def health_check(self) -> dict[str, Any]:
         """Agent 健康检查。

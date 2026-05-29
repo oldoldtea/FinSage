@@ -62,6 +62,8 @@ class EventAnalyzer:
         event_text: str,
         horizon: AnalysisHorizon | None = None,
         use_parallel: bool = True,
+        check_conflicts: bool = True,
+        use_rag: bool = True,
     ) -> dict[str, Any]:
         """执行完整的事件分析。
 
@@ -69,6 +71,8 @@ class EventAnalyzer:
             event_text: 新闻/公告文本。
             horizon: 分析时间周期，为 None 时自动检测。
             use_parallel: 是否启用 LLM 并行调用（默认开启）。
+            check_conflicts: 是否检测与历史结论的冲突（默认开启）。
+            use_rag: 是否启用 RAG 检索增强（默认开启）。
 
         Returns:
             结构化分析结果字典。
@@ -106,10 +110,10 @@ class EventAnalyzer:
 
             # 4. 逻辑拆解（依赖定性结果，串行执行）
             logic = self._analyze_logic(
-                event_text, strategy, thinking_models
+                event_text, strategy, thinking_models, use_rag=use_rag
             )
 
-            # 7. 构建结论并检测冲突（新增）
+            # 5. 构建结论
             new_conclusion = Conclusion(
                 content=classification.get("summary", ""),
                 confidence=classification.get("confidence", 0.5),
@@ -118,10 +122,39 @@ class EventAnalyzer:
                 source="event_analysis",
             )
 
+            # 6. 冲突检测与消解（新增：集成到主流程）
+            conflict_analysis = None
+            conclusion_saved = False
+            if check_conflicts:
+                conflict_analysis = self._check_conflicts(new_conclusion)
+                # 如果有冲突，将冲突信息融入结论
+                if conflict_analysis and conflict_analysis.get("has_conflict"):
+                    new_conclusion = self._enrich_conclusion_with_conflicts(
+                        new_conclusion, conflict_analysis
+                    )
+                # _check_conflicts 在无历史结论时返回 None，此时 batch_resolve 未被调用
+                # 需要补充保存新结论
+                if conflict_analysis is None:
+                    self.conflict_resolver.save_conclusion(new_conclusion)
+                    conclusion_saved = True
+            else:
+                # check_conflicts=False 时，直接保存新结论
+                self.conflict_resolver.save_conclusion(new_conclusion)
+                conclusion_saved = True
+
+            # 置信度校准（认知迭代）
+            raw_confidence = classification.get("confidence", 0.5)
+            calibrated_confidence = self._calibrate_confidence(
+                raw_confidence=raw_confidence,
+                horizon=horizon.value if horizon else "unknown",
+                thinking_models=thinking_models,
+            )
+
             result = {
                 "event_summary": classification.get("summary", ""),
                 "sentiment": classification.get("sentiment", "中性"),
-                "confidence": classification.get("confidence", 0.5),
+                "confidence": calibrated_confidence,
+                "raw_confidence": raw_confidence,
                 "logic": logic,
                 "impact": impact,
                 "uncertainty": uncertainty,
@@ -131,20 +164,176 @@ class EventAnalyzer:
                 "strategy": strategy.to_dict(),
                 "horizon": horizon.value if horizon else "unknown",
                 "thinking_models": [
-                    {"name": m.name, "version": m.version, "status": m.status}
+                    {
+                        "name": m.name,
+                        "version": m.version,
+                        "status": m.status,
+                        "confidence": getattr(m, "confidence", 0.5),
+                    }
                     for m in thinking_models
                 ],
                 "conclusion": new_conclusion.to_dict(),
+                "conflict_analysis": conflict_analysis,
             }
 
             logger.info(
                 f"事件分析完成: horizon={result['horizon']}, "
-                f"strategy={strategy.description}"
+                f"strategy={strategy.description}, "
+                f"conflicts={conflict_analysis.get('conflict_count', 0) if conflict_analysis else 0}"
             )
             return result
         except Exception as e:
             logger.error(f"事件分析失败: {e}")
             raise AnalysisError(f"分析失败: {e}")
+
+    def _calibrate_confidence(
+        self,
+        raw_confidence: float,
+        horizon: str,
+        thinking_models: list[Any],
+    ) -> float:
+        """校准置信度。
+
+        Args:
+            raw_confidence: LLM 原始置信度。
+            horizon: 时间周期。
+            thinking_models: 使用的思维模式列表。
+
+        Returns:
+            校准后的置信度。
+        """
+        try:
+            from core.cognitive_iterator import ConfidenceCalibrator
+
+            calibrator = ConfidenceCalibrator()
+            return calibrator.calibrate(
+                raw_confidence=raw_confidence,
+                horizon=horizon,
+                thinking_models=[m.to_dict() for m in thinking_models],
+            )
+        except Exception as e:
+            logger.debug(f"置信度校准跳过: {e}")
+            return raw_confidence
+
+    def _check_conflicts(self, new_conclusion: Conclusion) -> dict[str, Any] | None:
+        """检测新结论与历史结论的冲突。
+
+        Args:
+            new_conclusion: 新产生的结论。
+
+        Returns:
+            冲突分析结果，无冲突或检测失败返回 None。
+        """
+        try:
+            # 加载最近的历史结论（限制数量避免性能问题）
+            historical = self.conflict_resolver.load_history(
+                status="active",
+                limit=50,
+            )
+
+            if not historical:
+                return None
+
+            # 执行批量冲突检测
+            batch_result = self.conflict_resolver.batch_resolve(
+                historical, new_conclusion
+            )
+
+            # 分析冲突结果
+            conflict_results = batch_result.get("conflict_results", [])
+            has_conflict = any(
+                r.get("detection", {}).get("is_conflict", False)
+                for r in conflict_results
+            )
+
+            # 提取冲突的详细信息和历史上下文
+            active_conflicts = [
+                r for r in conflict_results
+                if r.get("detection", {}).get("is_conflict", False)
+            ]
+
+            historical_context = []
+            for r in conflict_results:
+                old_id = r.get("old_conclusion_id", "")
+                # 查找对应的旧结论内容
+                for old in historical:
+                    if old.conclusion_id == old_id:
+                        historical_context.append({
+                            "conclusion_id": old_id,
+                            "content": old.content,
+                            "confidence": old.confidence,
+                            "status": old.status,
+                            "created_at": old.created_at,
+                        })
+                        break
+
+            return {
+                "has_conflict": has_conflict,
+                "conflict_count": len(active_conflicts),
+                "conflicts": [
+                    {
+                        "type": r.get("detection", {}).get("type", "unknown"),
+                        "severity": r.get("detection", {}).get("severity", "low"),
+                        "reason": r.get("detection", {}).get("reason", ""),
+                        "action": r.get("action", ""),
+                    }
+                    for r in active_conflicts
+                ],
+                "historical_context": historical_context,
+                "total_checked": len(historical),
+            }
+        except Exception as e:
+            logger.warning(f"冲突检测失败: {e}")
+            return None
+
+    def _enrich_conclusion_with_conflicts(
+        self,
+        conclusion: Conclusion,
+        conflict_analysis: dict[str, Any],
+    ) -> Conclusion:
+        """将冲突信息融入结论。
+
+        当检测到冲突时，在结论的适用条件中添加边界条件，
+        提醒使用者注意历史冲突背景。
+
+        Args:
+            conclusion: 原始结论。
+            conflict_analysis: 冲突分析结果。
+
+        Returns:
+            增强后的结论。
+        """
+        if not conflict_analysis.get("has_conflict"):
+            return conclusion
+
+        # 添加冲突相关的边界条件
+        conflict_conditions = []
+        for conflict in conflict_analysis.get("conflicts", []):
+            conflict_type = conflict.get("type", "unknown")
+            reason = conflict.get("reason", "")
+            if reason:
+                conflict_conditions.append(
+                    f"[冲突提示:{conflict_type}] {reason}"
+                )
+
+        # 添加历史上下文提醒
+        historical = conflict_analysis.get("historical_context", [])
+        if historical:
+            conflict_conditions.append(
+                f"历史相关结论数: {len(historical)}，"
+                f"建议对比参考"
+            )
+
+        conclusion.applicable_conditions.extend(conflict_conditions)
+
+        # 在结论内容中追加冲突标记
+        conflict_note = (
+            f"\n\n[CONFLICT_DETECTED] 本结论与 {len(historical)} 条"
+            f"历史结论存在关联/冲突，请结合历史背景综合判断。"
+        )
+        conclusion.content += conflict_note
+
+        return conclusion
 
     def _analyze_parallel(
         self,
@@ -327,6 +516,7 @@ class EventAnalyzer:
         event_text: str,
         strategy: Any | None = None,
         thinking_models: list[Any] | None = None,
+        use_rag: bool = True,
     ) -> dict[str, str]:
         """逻辑拆解分析。
 
@@ -337,11 +527,12 @@ class EventAnalyzer:
             event_text: 事件文本。
             strategy: 动态分析策略。
             thinking_models: 相关思维模式列表。
+            use_rag: 是否启用 RAG 检索增强。
 
         Returns:
             包含 direct、indirect、capital 的字典。
         """
-        # 构建思维模式上下文
+        # 构建思维模式上下文（含冲突历史注入）
         thinking_context = ""
         if thinking_models:
             thinking_context = "\n相关思维模式：\n"
@@ -349,6 +540,20 @@ class EventAnalyzer:
                 thinking_context += (
                     f"- {model.name}: {model.definition[:100]}...\n"
                 )
+
+        # 注入冲突上下文
+        try:
+            from core.cognitive_iterator import ConflictContextInjector
+
+            injector = ConflictContextInjector(
+                conflict_resolver=self.conflict_resolver
+            )
+            thinking_context = injector.inject(
+                event_text=event_text,
+                thinking_context=thinking_context,
+            )
+        except Exception as e:
+            logger.debug(f"冲突上下文注入跳过: {e}")
 
         strategy_context = ""
         if strategy:
@@ -380,7 +585,13 @@ class EventAnalyzer:
 }}"""
 
         try:
-            augmented_prompt = self.rag.augment_prompt(event_text, base_prompt)
+            if use_rag:
+                augmented_prompt = self.rag.augment_prompt(event_text, base_prompt)
+            else:
+                # RAG 禁用时，直接使用原始 prompt（无检索上下文）
+                augmented_prompt = base_prompt.format(
+                    query=event_text, context="暂无相关背景知识（RAG 已禁用）。"
+                )
             response = self.llm.complete(augmented_prompt)
             parsed = self._parse_json_response(response)
             return {

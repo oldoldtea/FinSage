@@ -103,6 +103,7 @@ class RAGPipeline:
         query: str,
         base_prompt: str,
         filter_dict: dict[str, Any] | None = None,
+        fallback_on_error: bool = True,
     ) -> str:
         """将检索结果增强到 Prompt 中。
 
@@ -110,11 +111,21 @@ class RAGPipeline:
             query: 用户查询。
             base_prompt: 基础 Prompt 模板。
             filter_dict: 元数据过滤条件。
+            fallback_on_error: 检索失败时是否降级为无上下文模式。
 
         Returns:
             增强后的完整 Prompt。
         """
-        retrieval_results = self.retrieve(query, filter_dict=filter_dict)
+        try:
+            retrieval_results = self.retrieve(query, filter_dict=filter_dict)
+        except RAGPipelineError as e:
+            if fallback_on_error:
+                logger.warning(f"RAG 检索失败，降级为无上下文模式: {e}")
+                return base_prompt.format(
+                    query=query, context="知识库检索暂时不可用，基于模型内置知识分析。"
+                )
+            raise
+
         context = self.build_context(retrieval_results)
 
         if not context:

@@ -38,6 +38,7 @@ class ThinkingModel:
         status: str = "active",
         source: str = "",
         created_at: float | None = None,
+        confidence: float = 0.5,
     ) -> None:
         """初始化思维模式。
 
@@ -50,6 +51,7 @@ class ThinkingModel:
             status: 状态（active/deprecated/suspended）。
             source: 来源资料。
             created_at: 创建时间戳。
+            confidence: 验证置信度 (0-1)，由认知迭代引擎更新。
         """
         self.name = name
         self.definition = definition
@@ -59,6 +61,7 @@ class ThinkingModel:
         self.status = status
         self.source = source
         self.created_at = created_at or time.time()
+        self.confidence = confidence
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为字典。"""
@@ -71,6 +74,7 @@ class ThinkingModel:
             "status": self.status,
             "source": self.source,
             "created_at": self.created_at,
+            "confidence": getattr(self, "confidence", 0.5),
         }
 
     @classmethod
@@ -85,6 +89,7 @@ class ThinkingModel:
             status=data.get("status", "active"),
             source=data.get("source", ""),
             created_at=data.get("created_at"),
+            confidence=data.get("confidence", 0.5),
         )
 
     def is_active(self) -> bool:
@@ -256,13 +261,20 @@ class ThinkingModelStore:
 
     def _model_to_text(self, model: ThinkingModel) -> str:
         """将思维模式转为文本（用于向量化）。"""
+        # 优先使用 JSON 格式保存完整数据（包括 historical_cases 和 confidence）
+        try:
+            return json.dumps(model.to_dict(), ensure_ascii=False)
+        except Exception:
+            # 降级为结构化文本
+            pass
         return (
             f"思维模式: {model.name}\n"
             f"定义: {model.definition}\n"
             f"适用条件: {', '.join(model.applicable_conditions)}\n"
             f"历史案例数: {len(model.historical_cases)}\n"
             f"版本: {model.version}\n"
-            f"状态: {model.status}"
+            f"状态: {model.status}\n"
+            f"置信度: {getattr(model, 'confidence', 0.5)}"
         )
 
     def _text_to_model(self, text: str) -> ThinkingModel:
