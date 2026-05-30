@@ -237,9 +237,13 @@ class AkShareDataSource(BaseDataSource):
             return []
 
     def health_check(self) -> bool:
-        """检查 AkShare 是否可用。"""
+        """检查 AkShare 是否可用。
+
+        使用 stock_zh_index_daily 接口进行健康检查，
+        避免 stock_zh_a_spot_em 因服务端限流导致误判不可用。
+        """
         try:
-            ak.stock_zh_a_spot_em()
+            ak.stock_zh_index_daily(symbol="sh000001")
             return True
         except Exception as e:
             logger.warning(f"AkShare 健康检查失败: {e}")

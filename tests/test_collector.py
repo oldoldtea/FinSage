@@ -161,14 +161,14 @@ class TestAkShareDataSource:
         anns = ak_source.get_announcements("600519")
         assert anns == []
 
-    @patch("data.collector.ak.stock_zh_a_spot_em")
-    def test_health_check_success(self, mock_spot, ak_source):
-        mock_spot.return_value = None
+    @patch("data.collector.ak.stock_zh_index_daily")
+    def test_health_check_success(self, mock_index, ak_source):
+        mock_index.return_value = None
         assert ak_source.health_check() is True
 
-    @patch("data.collector.ak.stock_zh_a_spot_em")
-    def test_health_check_failure(self, mock_spot, ak_source):
-        mock_spot.side_effect = Exception("fail")
+    @patch("data.collector.ak.stock_zh_index_daily")
+    def test_health_check_failure(self, mock_index, ak_source):
+        mock_index.side_effect = Exception("fail")
         assert ak_source.health_check() is False
 
 
