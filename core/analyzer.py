@@ -713,31 +713,46 @@ class EventAnalyzer:
     def _parse_json_response(self, response: str) -> dict[str, Any]:
         """解析 LLM 返回的 JSON 响应。
 
+        支持处理中文引号、多余换行等常见格式问题。
+
         Args:
             response: LLM 原始响应文本。
 
         Returns:
             解析后的字典。
         """
-        # 尝试直接解析
+        # 预处理：替换中文引号为英文引号，修复常见 JSON 格式问题
+        def _normalize_json(text: str) -> str:
+            # 中文引号 -> 英文引号
+            text = text.replace("\u201c", '"').replace("\u201d", '"')
+            # 中文单引号 -> 英文单引号
+            text = text.replace("\u2018", "'").replace("\u2019", "'")
+            # 去除尾部逗号（JSON 不允许）
+            text = re.sub(r",(\s*[}\]])", r"\1", text)
+            return text
+
+        # 尝试直接解析（含预处理）
+        normalized = _normalize_json(response)
         try:
-            return json.loads(response)
+            return json.loads(normalized)
         except json.JSONDecodeError:
             pass
 
         # 尝试提取 JSON 代码块
         json_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", response, re.DOTALL)
         if json_match:
+            normalized = _normalize_json(json_match.group(1))
             try:
-                return json.loads(json_match.group(1))
+                return json.loads(normalized)
             except json.JSONDecodeError:
                 pass
 
         # 尝试提取任意 JSON 对象
         json_match = re.search(r"(\{.*\})", response, re.DOTALL)
         if json_match:
+            normalized = _normalize_json(json_match.group(1))
             try:
-                return json.loads(json_match.group(1))
+                return json.loads(normalized)
             except json.JSONDecodeError:
                 pass
 

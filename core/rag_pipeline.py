@@ -121,18 +121,16 @@ class RAGPipeline:
         except RAGPipelineError as e:
             if fallback_on_error:
                 logger.warning(f"RAG 检索失败，降级为无上下文模式: {e}")
-                return base_prompt.format(
-                    query=query, context="知识库检索暂时不可用，基于模型内置知识分析。"
-                )
+                return base_prompt.replace("{query}", query).replace("{context}", "知识库检索暂时不可用，基于模型内置知识分析。")
             raise
 
         context = self.build_context(retrieval_results)
 
         if not context:
             logger.warning("未检索到相关知识，使用原始 Prompt")
-            return base_prompt.format(query=query, context="暂无相关背景知识。")
+            return base_prompt.replace("{query}", query).replace("{context}", "暂无相关背景知识。")
 
-        augmented = base_prompt.format(query=query, context=context)
+        augmented = base_prompt.replace("{query}", query).replace("{context}", context)
         return augmented
 
     def get_retrieval_stats(self, retrieval_results: list[dict[str, Any]]) -> dict[str, Any]:
