@@ -459,6 +459,8 @@ class MarketVerifier:
     def _fetch_return(self, stock_code: str, days: int) -> float:
         """获取指定股票在指定天数内的收益率。
 
+        使用 AkShare 获取历史行情数据计算收益率。
+
         Args:
             stock_code: 股票代码。
             days: 天数。
@@ -467,13 +469,53 @@ class MarketVerifier:
             收益率。
 
         Raises:
-            NotImplementedError: 需要接入真实数据源。
+            NotImplementedError: 当数据源不可用时。
         """
-        # TODO: 接入 AkShare/Tushare 获取历史行情
-        # 当前返回模拟数据用于测试
-        raise NotImplementedError(
-            "需要接入真实数据源。请使用 verify_with_manual_input 进行人工验证。"
-        )
+        try:
+            import akshare as ak
+
+            # 获取历史行情（后复权，避免分红送股影响）
+            pure_code = stock_code.split(".")[0] if "." in stock_code else stock_code
+            df = ak.stock_zh_a_hist(
+                symbol=pure_code,
+                period="daily",
+                start_date=(
+                    __import__("datetime").datetime.now()
+                    - __import__("datetime").timedelta(days=days + 30)
+                ).strftime("%Y%m%d"),
+                end_date=__import__("datetime").datetime.now().strftime("%Y%m%d"),
+                adjust="qfq",
+            )
+
+            if df is None or df.empty or len(df) < 2:
+                raise NotImplementedError(
+                    f"无法获取 {stock_code} 的历史行情数据"
+                )
+
+            # 计算收益率：(最新收盘价 - 最早收盘价) / 最早收盘价
+            start_price = float(df.iloc[0]["收盘"])
+            end_price = float(df.iloc[-1]["收盘"])
+
+            if start_price <= 0:
+                raise NotImplementedError(f"无效的起始价格: {start_price}")
+
+            return_rate = (end_price - start_price) / start_price
+            logger.info(
+                f"获取行情成功: {stock_code}, {days}天收益率: {return_rate:.2%}"
+            )
+            return return_rate
+
+        except ImportError:
+            raise NotImplementedError(
+                "需要安装 akshare: pip install akshare"
+            )
+        except NotImplementedError:
+            raise
+        except Exception as e:
+            logger.warning(f"获取历史行情失败: {e}")
+            raise NotImplementedError(
+                f"获取历史行情失败: {e}。请使用 verify_with_manual_input 进行人工验证。"
+            )
 
     def get_verification_window_days(self, horizon: str) -> int:
         """获取验证时间窗口（天）。

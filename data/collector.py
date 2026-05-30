@@ -98,6 +98,8 @@ class AkShareDataSource(BaseDataSource):
     def get_realtime_quote(self, stock_code: str) -> dict[str, Any]:
         """获取 A 股实时行情。
 
+        优化：使用单只股票接口替代全市场扫描，提升性能。
+
         Args:
             stock_code: 6 位数字股票代码，如 "600519"。
 
@@ -111,24 +113,63 @@ class AkShareDataSource(BaseDataSource):
         try:
             # 去除后缀，AkShare 使用纯数字代码
             pure_code = code.split(".")[0] if "." in code else code
-            df = ak.stock_zh_a_spot_em()
-            row = df[df["代码"] == pure_code]
-            if row.empty:
-                raise DataSourceError(f"未找到股票 {code} 的行情数据")
 
-            data = row.iloc[0]
+            # 优化：使用单只股票历史接口获取最新数据，避免全表扫描
+            df = ak.stock_zh_a_hist(
+                symbol=pure_code,
+                period="daily",
+                start_date=(
+                    __import__("datetime").datetime.now()
+                    - __import__("datetime").timedelta(days=7)
+                ).strftime("%Y%m%d"),
+                end_date=__import__("datetime").datetime.now().strftime("%Y%m%d"),
+                adjust="",
+            )
+
+            if df is None or df.empty:
+                # 降级：使用全市场接口（仅作为后备）
+                df = ak.stock_zh_a_spot_em()
+                row = df[df["代码"] == pure_code]
+                if row.empty:
+                    raise DataSourceError(f"未找到股票 {code} 的行情数据")
+                data = row.iloc[0]
+                return {
+                    "source": self.name,
+                    "stock_code": pure_code,
+                    "name": str(data.get("名称", "")),
+                    "latest_price": float(data.get("最新价", 0)),
+                    "change_pct": float(data.get("涨跌幅", 0)),
+                    "change_amount": float(data.get("涨跌额", 0)),
+                    "volume": int(data.get("成交量", 0)),
+                    "turnover": float(data.get("成交额", 0)),
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+
+            # 使用历史数据最新一行
+            data = df.iloc[-1]
+            prev_data = df.iloc[-2] if len(df) > 1 else data
+            prev_close = float(prev_data.get("收盘", data.get("开盘", 0)))
+            close_price = float(data.get("收盘", 0))
+            change_pct = (
+                ((close_price - prev_close) / prev_close * 100)
+                if prev_close > 0
+                else 0.0
+            )
+
             return {
                 "source": self.name,
                 "stock_code": pure_code,
-                "name": str(data.get("名称", "")),
-                "latest_price": float(data.get("最新价", 0)),
-                "change_pct": float(data.get("涨跌幅", 0)),
-                "change_amount": float(data.get("涨跌额", 0)),
+                "name": "",  # 历史接口不返回名称
+                "latest_price": close_price,
+                "change_pct": round(change_pct, 2),
+                "change_amount": round(close_price - prev_close, 2),
                 "volume": int(data.get("成交量", 0)),
                 "turnover": float(data.get("成交额", 0)),
-                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "timestamp": str(data.get("日期", time.strftime("%Y-%m-%d"))),
             }
         except ValidationError:
+            raise
+        except DataSourceError:
             raise
         except Exception as e:
             logger.error(f"AkShare 获取行情失败: {e}")

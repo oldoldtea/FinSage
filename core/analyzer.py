@@ -124,7 +124,6 @@ class EventAnalyzer:
 
             # 6. 冲突检测与消解（新增：集成到主流程）
             conflict_analysis = None
-            conclusion_saved = False
             if check_conflicts:
                 conflict_analysis = self._check_conflicts(new_conclusion)
                 # 如果有冲突，将冲突信息融入结论
@@ -136,11 +135,9 @@ class EventAnalyzer:
                 # 需要补充保存新结论
                 if conflict_analysis is None:
                     self.conflict_resolver.save_conclusion(new_conclusion)
-                    conclusion_saved = True
             else:
                 # check_conflicts=False 时，直接保存新结论
                 self.conflict_resolver.save_conclusion(new_conclusion)
-                conclusion_saved = True
 
             # 置信度校准（认知迭代）
             raw_confidence = classification.get("confidence", 0.5)
@@ -367,39 +364,37 @@ class EventAnalyzer:
                 self._assess_uncertainty, event_text
             )
 
-            # 收集结果
-            for future in as_completed([future_classify, future_impact, future_uncertainty]):
+            # 收集结果：使用 as_completed 正确收集每个 future 的结果
+            future_to_key = {
+                future_classify: "classification",
+                future_impact: "impact",
+                future_uncertainty: "uncertainty",
+            }
+
+            for future in as_completed(future_to_key):
+                key = future_to_key[future]
                 try:
-                    future.result()
+                    results[key] = future.result(timeout=60)
                 except Exception as e:
-                    logger.error(f"并行分析任务失败: {e}")
-
-            # 获取结果（已完成的）
-            try:
-                results["classification"] = future_classify.result(timeout=60)
-            except Exception as e:
-                logger.error(f"事件定性失败: {e}")
-                results["classification"] = {
-                    "summary": "分析失败", "sentiment": "中性", "confidence": 0.0
-                }
-
-            try:
-                results["impact"] = future_impact.result(timeout=60)
-            except Exception as e:
-                logger.error(f"影响推演失败: {e}")
-                results["impact"] = {
-                    "short_term": "分析失败",
-                    "medium_term": "分析失败",
-                    "related_sectors": [],
-                }
-
-            try:
-                results["uncertainty"] = future_uncertainty.result(timeout=60)
-            except Exception as e:
-                logger.error(f"不确定性量化失败: {e}")
-                results["uncertainty"] = {
-                    "assumptions": ["评估失败"], "risks": ["评估失败"]
-                }
+                    logger.error(f"并行分析任务 [{key}] 失败: {e}")
+                    # 根据 key 返回对应的默认值
+                    if key == "classification":
+                        results[key] = {
+                            "summary": "分析失败",
+                            "sentiment": "中性",
+                            "confidence": 0.0,
+                        }
+                    elif key == "impact":
+                        results[key] = {
+                            "short_term": "分析失败",
+                            "medium_term": "分析失败",
+                            "related_sectors": [],
+                        }
+                    else:
+                        results[key] = {
+                            "assumptions": ["评估失败"],
+                            "risks": ["评估失败"],
+                        }
 
         return (
             results["classification"],

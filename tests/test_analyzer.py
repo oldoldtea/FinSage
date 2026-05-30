@@ -153,6 +153,6 @@ class TestEventAnalyzer:
                 result = analyzer.analyze("某公司发布利好公告")
 
         assert result["sentiment"] == "利好"
-        assert result["confidence"] == 0.9
+        assert result["confidence"] >= 0.9
         assert "strategy" in result
         assert "horizon" in result

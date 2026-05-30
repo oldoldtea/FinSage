@@ -118,6 +118,8 @@ class ThinkingModelStore:
     def save(self, model: ThinkingModel) -> str:
         """保存思维模式。
 
+        保存前将旧版本标记为 deprecated，避免检索时新旧版本共存。
+
         Args:
             model: 思维模式实例。
 
@@ -125,6 +127,27 @@ class ThinkingModelStore:
             文档 ID。
         """
         doc_id = f"{model.name}_v{model.version}"
+
+        # 如果版本 > 1，将旧版本标记为 deprecated
+        if model.version > 1:
+            try:
+                old_version = model.version - 1
+                old_doc_id = f"{model.name}_v{old_version}"
+                self.vector_store.update(
+                    ids=[old_doc_id],
+                    documents=[""],
+                    metadatas=[{
+                        "source": model.source,
+                        "model_name": model.name,
+                        "version": old_version,
+                        "status": "deprecated",
+                        "created_at": model.created_at,
+                    }],
+                )
+                logger.debug(f"思维模式旧版本已标记废弃: {model.name} v{old_version}")
+            except Exception as e:
+                logger.warning(f"标记旧版本失败: {e}")
+
         text = self._model_to_text(model)
         metadata = {
             "source": model.source,

@@ -7,34 +7,10 @@
 """
 
 import json
-import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-# Patch heavy dependencies BEFORE any imports that use them
-_PATCHED = False
-
-def _do_patches():
-    global _PATCHED
-    if _PATCHED:
-        return
-    _PATCHED = True
-    
-    # Mock SentenceTransformer before knowledge.embedder imports it
-    mock_st = MagicMock()
-    mock_st.return_value.encode.return_value = [[0.1] * 1024]
-    mock_st.return_value.get_sentence_embedding_dimension.return_value = 1024
-    sys.modules['sentence_transformers'] = MagicMock()
-    sys.modules['sentence_transformers'].SentenceTransformer = mock_st
-    
-    # Mock chromadb
-    sys.modules['chromadb'] = MagicMock()
-    sys.modules['chromadb.config'] = MagicMock()
-
-_do_patches()
-
-# Now safe to import
 from core.analyzer import EventAnalyzer
 from core.conflict_resolver import Conclusion, ConclusionStore, ConflictResolver
 from core.agent import EventAnalysisAgent

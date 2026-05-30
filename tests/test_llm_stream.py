@@ -23,9 +23,12 @@ class TestLLMStream:
 
     def test_kimi_stream_no_api_key(self):
         """测试无 API Key 时流式抛出异常。"""
-        llm = KimiLLM(api_key="")
-        with pytest.raises(LLMError, match="未配置"):
-            list(llm.chat_stream([{"role": "user", "content": "hi"}]))
+        from unittest.mock import patch
+        with patch("core.llm_provider.settings") as mock_settings:
+            mock_settings.kimi_config = {"api_key": "", "base_url": "http://test", "model": "m"}
+            llm = KimiLLM()
+            with pytest.raises(LLMError, match="未配置"):
+                list(llm.chat_stream([{"role": "user", "content": "hi"}]))
 
     def test_kimi_stream_mock_response(self):
         """测试模拟流式响应。"""

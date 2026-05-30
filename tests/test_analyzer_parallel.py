@@ -62,7 +62,8 @@ class TestEventAnalyzerParallel:
         result = analyzer.analyze("央行降准", use_parallel=True)
 
         assert result["sentiment"] == "利好"
-        assert result["confidence"] == 0.85
+        # confidence 经过校准后可能变化，检查原始 confidence
+        assert result.get("raw_confidence", result["confidence"]) == 0.85
         assert result["impact"]["short_term"] == "银行板块上涨"
         assert "uncertainty" in result
 

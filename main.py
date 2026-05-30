@@ -74,6 +74,63 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="输出详细日志",
     )
+    # 新增：资源导入
+    parser.add_argument(
+        "--import",
+        dest="import_file",
+        type=str,
+        help="导入资源文件（.txt/.md/.pdf/.mp4）到知识库",
+    )
+    parser.add_argument(
+        "--import-type",
+        type=str,
+        default="auto",
+        choices=["auto", "text", "pdf", "video"],
+        help="资源类型（默认 auto 自动检测）",
+    )
+    # 新增：验证分析
+    parser.add_argument(
+        "--verify",
+        type=str,
+        metavar="RESULT_ID",
+        help="对历史分析结果进行验证",
+    )
+    parser.add_argument(
+        "--actual-direction",
+        type=str,
+        default="neutral",
+        choices=["bullish", "bearish", "neutral"],
+        help="实际方向（用于 --verify）",
+    )
+    parser.add_argument(
+        "--actual-return",
+        type=float,
+        default=0.0,
+        help="实际收益率（用于 --verify，如 0.05 表示 5%）",
+    )
+    # 新增：认知迭代
+    parser.add_argument(
+        "--iterate",
+        action="store_true",
+        help="手动触发认知迭代",
+    )
+    parser.add_argument(
+        "--iteration-stats",
+        action="store_true",
+        help="查看认知迭代统计",
+    )
+    # 新增：历史查询
+    parser.add_argument(
+        "--history",
+        action="store_true",
+        help="查看分析历史",
+    )
+    parser.add_argument(
+        "--history-limit",
+        type=int,
+        default=20,
+        help="历史记录数量限制",
+    )
 
     return parser.parse_args()
 
@@ -200,6 +257,26 @@ def main() -> int:
         print(f"\n整体状态: {'✅ 正常' if status['overall'] else '❌ 异常'}")
         return 0 if status["overall"] else 1
 
+    # 资源导入
+    if args.import_file:
+        return handle_import(agent, args.import_file, args.import_type)
+
+    # 验证分析
+    if args.verify:
+        return handle_verify(agent, args.verify, args.actual_direction, args.actual_return)
+
+    # 认知迭代
+    if args.iterate:
+        return handle_iteration(agent)
+
+    # 迭代统计
+    if args.iteration_stats:
+        return handle_iteration_stats(agent)
+
+    # 历史查询
+    if args.history:
+        return handle_history(agent, args.history_limit)
+
     # 确定输入文本
     event_text = None
     if args.text:
@@ -244,6 +321,99 @@ def main() -> int:
         return 1
     except Exception as e:
         print(f"❌ 分析过程出错: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_import(agent: EventAnalysisAgent, file_path: str, resource_type: str) -> int:
+    """处理资源导入。"""
+    path = Path(file_path)
+    if not path.exists():
+        print(f"❌ 文件不存在: {path}", file=sys.stderr)
+        return 1
+
+    try:
+        if resource_type == "auto":
+            suffix = path.suffix.lower()
+            if suffix == ".pdf":
+                resource_type = "pdf"
+            elif suffix in (".mp4", ".avi", ".mov"):
+                resource_type = "video"
+            else:
+                resource_type = "text"
+
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+
+        result = agent.import_resource(text=text, source=str(path), resource_type=resource_type)
+        print(f"✅ 资源导入成功: {result.get('models_extracted', 0)} 个思维模式")
+        return 0
+    except Exception as e:
+        print(f"❌ 资源导入失败: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_verify(agent: EventAnalysisAgent, result_id: str, actual_direction: str, actual_return: float) -> int:
+    """处理验证分析。"""
+    try:
+        result = agent.verify_analysis(result_id, actual_direction, actual_return)
+        if result.get("success"):
+            print(f"✅ 验证完成")
+            print(f"   预测方向: {result['predicted']}")
+            print(f"   实际方向: {result['actual']}")
+            print(f"   验证结果: {result['status']}")
+            if "cognitive_iteration" in result:
+                ci = result["cognitive_iteration"]
+                print(f"   认知迭代: {len(ci.get('model_evolutions', []))} 个思维模式已更新")
+        else:
+            print(f"❌ 验证失败: {result.get('error')}", file=sys.stderr)
+            return 1
+        return 0
+    except Exception as e:
+        print(f"❌ 验证出错: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_iteration(agent: EventAnalysisAgent) -> int:
+    """处理手动触发认知迭代。"""
+    try:
+        result = agent.run_cognitive_iteration()
+        if result.get("success"):
+            print(f"✅ 认知迭代完成")
+            print(f"   处理记录数: {result.get('processed', 0)}")
+        else:
+            print(f"❌ 迭代失败: {result.get('error')}", file=sys.stderr)
+            return 1
+        return 0
+    except Exception as e:
+        print(f"❌ 迭代出错: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_iteration_stats(agent: EventAnalysisAgent) -> int:
+    """处理迭代统计查询。"""
+    try:
+        stats = agent.get_cognitive_iteration_stats()
+        print("📊 认知迭代统计")
+        print(f"   总迭代次数: {stats.get('total_iterations', 0)}")
+        for t, c in stats.get("type_distribution", {}).items():
+            print(f"   - {t}: {c}")
+        return 0
+    except Exception as e:
+        print(f"❌ 查询失败: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_history(agent: EventAnalysisAgent, limit: int) -> int:
+    """处理历史查询。"""
+    try:
+        history = agent.get_analysis_history(limit=limit)
+        print(f"📜 最近 {len(history)} 条分析历史")
+        for item in history:
+            print(f"   [{item.get('result_id', '')}] {item.get('event_text', '')[:50]}...")
+            print(f"      情感: {item.get('sentiment', '')} | 置信度: {item.get('confidence', 0):.0%}")
+        return 0
+    except Exception as e:
+        print(f"❌ 查询失败: {e}", file=sys.stderr)
         return 1
 
 

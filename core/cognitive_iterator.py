@@ -620,15 +620,26 @@ class ConfidenceCalibrator:
         return max(0.5, min(1.5, avg_factor))
 
     def _get_horizon_factor(self, horizon: str) -> float | None:
-        """获取时间周期的校准因子。"""
+        """获取时间周期的校准因子。
+
+        校准因子设计原则：
+        - 准确率 = 0.5（随机猜测）→ factor = 1.0（不校准）
+        - 准确率 > 0.5（优于随机）→ factor > 1.0（提升置信度）
+        - 准确率 < 0.5（劣于随机）→ factor < 1.0（降低置信度）
+        - factor 限制在 [0.5, 1.5] 避免过度修正
+        """
         stats = self.verification_store.get_stats(time_horizon=horizon)
         total = stats.get("total", 0)
         if total < self.min_samples:
             return None
 
         accuracy = stats.get("accuracy", 0.5)
-        # 如果准确率高于 0.6，提升置信度；低于 0.4，降低置信度
-        return 0.7 + accuracy
+        # 以 0.5 为基准，准确率偏离越大，校准越强
+        # accuracy=0.5 → factor=1.0
+        # accuracy=0.8 → factor=1.15
+        # accuracy=0.3 → factor=0.85
+        factor = 1.0 + (accuracy - 0.5) * 0.5
+        return max(0.5, min(1.5, factor))
 
     def _get_model_factor(
         self, thinking_models: list[dict[str, Any]]
