@@ -11,6 +11,9 @@
 - **RAG 检索增强**：基于金融知识库提升分析准确度
 - **多数据源支持**：AkShare 为主，Tushare 降级备用
 - **LLM 灵活切换**：支持 Kimi API 和本地 Qwen2.5-7B 模型
+- **认知迭代**：根据验证结果自动优化思维模式与策略权重
+- **数据可迁移**：统一数据目录、全量备份/恢复、JSON 导出/导入
+- **Docker 支持**：一键容器化部署
 
 ## 快速开始
 
@@ -83,33 +86,95 @@ python main.py --interactive
 python main.py --health-check
 ```
 
+#### 数据备份与恢复
+
+```bash
+# 创建全量备份（含 SQLite + ChromaDB + Embedding 缓存）
+python main.py --backup
+
+# 从备份恢复
+python main.py --restore ./backups/finsage_backup_20240115_143022.zip
+
+# 列出所有备份
+python main.py --list-backups
+```
+
+#### 批量数据导出/导入
+
+```bash
+# 导出所有数据为 JSON
+python main.py --export-all ./exports
+
+# 导出分析历史
+python main.py --export-history history.json
+
+# 导出验证记录
+python main.py --export-verifications verifications.json
+```
+
+## Docker 部署
+
+```bash
+# 构建并启动
+docker-compose up -d
+
+# 查看日志
+docker-compose logs -f
+
+# 执行分析
+docker-compose exec finsage python main.py --text "某公司发布利好"
+
+# 交互模式
+docker-compose exec finsage python main.py --interactive
+```
+
+数据持久化：Docker 会自动挂载 `./data`（SQLite）、`./chroma_db`（向量库）和 `./backups`（备份）到宿主机。
+
 ## 项目结构
 
 ```
-project_root/
+FinSage/
 ├── core/                # 核心业务逻辑
 │   ├── agent.py         # Agent 主循环与工具路由
-│   ├── rag_pipeline.py  # RAG 检索增强流程
 │   ├── analyzer.py      # 事件分析核心算法
-│   └── llm_provider.py  # LLM 抽象接口
+│   ├── rag_pipeline.py  # RAG 检索增强流程
+│   ├── llm_provider.py  # LLM 抽象接口
+│   ├── cognitive_iterator.py  # 认知迭代引擎
+│   ├── conflict_resolver.py   # 冲突消解器
+│   ├── dynamic_analyzer.py    # 动态分析策略
+│   └── verification.py        # 验证闭环
 ├── data/                # 数据接入与处理
-│   ├── collector.py     # 多源数据采集器
-│   ├── loader.py        # 文档加载与解析
-│   └── cleaner.py       # 数据清洗与标准化
+│   ├── collector.py     # 多源数据采集器（AkShare/Tushare）
+│   ├── collector_cache.py     # 数据缓存
+│   ├── loader.py        # 文档加载与解析（PDF/TXT/MD/视频）
+│   ├── cleaner.py       # 数据清洗与标准化
+│   ├── result_store.py  # 分析结果持久化
+│   └── video_processor.py     # 视频处理（ASR + 关键帧）
 ├── knowledge/           # 知识库管理
 │   ├── embedder.py      # Embedding 向量化
+│   ├── embedder_cache.py      # Embedding 磁盘缓存
+│   ├── embedder_service.py    # Embedding 服务化队列
 │   ├── vector_store.py  # ChromaDB 接口封装
-│   └── indexer.py       # 文档分块与索引构建
+│   ├── indexer.py       # 文档分块与索引构建
+│   ├── resource_classifier.py # 资源分类器
+│   └── thinking_models.py     # 思维模式存储
+├── utils/               # 工具函数
+│   ├── logger.py        # 日志配置
+│   ├── validators.py    # 输入验证
+│   ├── metrics.py       # 指标统计
+│   └── backup.py        # 数据备份管理
 ├── config/              # 配置文件
 │   ├── settings.yaml    # 主配置文件
 │   └── prompts/         # Prompt 模板库
-├── utils/               # 工具函数
-│   ├── logger.py        # 日志配置
-│   └── validators.py    # 输入验证
-├── tests/               # 单元测试
+├── scripts/             # 实用脚本
+│   └── migrate_data.py  # 旧数据迁移
 ├── docs/                # 文档
+│   ├── migration.md     # 迁移与部署指南
 │   └── adr/             # 架构决策记录
+├── tests/               # 单元测试（35+ 文件，覆盖率 80%+）
 ├── main.py              # CLI 主入口
+├── Dockerfile           # Docker 镜像
+├── docker-compose.yml   # Docker Compose 配置
 ├── requirements.txt     # 依赖清单
 └── .env.example         # 环境变量模板
 ```
@@ -178,7 +243,8 @@ flake8
 | M2 | 数据接入完成 | ✅ |
 | M3 | RAG 知识库上线 | ✅ |
 | M4 | Agent 核心功能 | ✅ |
-| M5 | 优化与发布 | 🚧 |
+| M5 | 优化与发布 | ✅ |
+| M6 | 数据可迁移 + Docker 支持 | ✅ |
 
 ## 技术栈
 
