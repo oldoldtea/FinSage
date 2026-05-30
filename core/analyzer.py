@@ -96,7 +96,7 @@ class EventAnalyzer:
             thinking_models = self._retrieve_thinking_models(event_text)
 
             if use_parallel:
-                # 3-5-6 并行执行：事件定性、影响推演、不确定性量化（互不依赖）
+                # 并行执行定性 + 影响推演，不确定性量化依赖前两者的结果
                 classification, impact, uncertainty = self._analyze_parallel(
                     event_text, strategy, resource_info
                 )
@@ -106,7 +106,12 @@ class EventAnalyzer:
                     event_text, strategy, resource_info
                 )
                 impact = self._predict_impact(event_text, strategy)
-                uncertainty = self._assess_uncertainty(event_text)
+                uncertainty = self._assess_uncertainty(
+                    event_text,
+                    classification=classification,
+                    logic=None,
+                    impact=impact,
+                )
 
             # 4. 逻辑拆解（依赖定性结果，串行执行）
             logic = self._analyze_logic(
@@ -340,7 +345,8 @@ class EventAnalyzer:
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         """并行执行事件定性、影响推演和不确定性量化。
 
-        这三个分析步骤互不依赖，可以并行执行以减少总耗时。
+        事件定性和影响推演互不依赖，可以并行执行。
+        不确定性量化依赖前两者的结果，在前两者完成后串行执行。
 
         Args:
             event_text: 事件文本。
@@ -352,49 +358,48 @@ class EventAnalyzer:
         """
         results = {}
 
-        with ThreadPoolExecutor(max_workers=3) as executor:
-            # 提交三个并行任务
+        # 第一阶段：并行执行定性 + 影响推演
+        with ThreadPoolExecutor(max_workers=2) as executor:
             future_classify = executor.submit(
                 self._classify_event, event_text, strategy, resource_info
             )
             future_impact = executor.submit(
                 self._predict_impact, event_text, strategy
             )
-            future_uncertainty = executor.submit(
-                self._assess_uncertainty, event_text
-            )
 
-            # 收集结果：使用 as_completed 正确收集每个 future 的结果
-            future_to_key = {
-                future_classify: "classification",
-                future_impact: "impact",
-                future_uncertainty: "uncertainty",
-            }
-
-            for future in as_completed(future_to_key):
-                key = future_to_key[future]
+            for future in as_completed({future_classify: "classification", future_impact: "impact"}):
+                key = "classification" if future is future_classify else "impact"
                 try:
                     results[key] = future.result(timeout=60)
                 except Exception as e:
                     logger.error(f"并行分析任务 [{key}] 失败: {e}")
-                    # 根据 key 返回对应的默认值
                     if key == "classification":
                         results[key] = {
                             "summary": "分析失败",
                             "sentiment": "中性",
                             "confidence": 0.0,
                         }
-                    elif key == "impact":
+                    else:
                         results[key] = {
                             "short_term": "分析失败",
                             "medium_term": "分析失败",
                             "related_sectors": [],
                         }
-                    else:
-                        results[key] = {
-                            "assumptions": ["评估失败"],
-                            "risks": ["评估失败"],
-                        }
+
+        # 第二阶段：串行执行不确定性量化（依赖前两者的结果）
+        try:
+            results["uncertainty"] = self._assess_uncertainty(
+                event_text,
+                classification=results.get("classification"),
+                logic=None,  # 逻辑拆解在 analyze() 中串行执行，此处尚未完成
+                impact=results.get("impact"),
+            )
+        except Exception as e:
+            logger.error(f"不确定性评估失败: {e}")
+            results["uncertainty"] = {
+                "assumptions": ["评估失败"],
+                "risks": ["评估失败"],
+            }
 
         return (
             results["classification"],
@@ -670,23 +675,32 @@ class EventAnalyzer:
                 "related_sectors": [],
             }
 
-    def _assess_uncertainty(self, event_text: str) -> dict[str, Any]:
+    def _assess_uncertainty(
+        self,
+        event_text: str,
+        classification: dict[str, Any] | None = None,
+        logic: dict[str, str] | None = None,
+        impact: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """不确定性量化。
 
         列出前提假设和潜在风险。
 
         Args:
             event_text: 事件文本。
+            classification: 事件定性结果（summary, sentiment, confidence）。
+            logic: 逻辑拆解结果（direct, indirect, capital）。
+            impact: 影响推演结果（short_term, medium_term, related_sectors）。
 
         Returns:
             包含 assumptions、risks 的字典。
         """
-        system_prompt = """你是一位专业的 A 股金融分析师。请对给定分析列出不确定性。
+        system_prompt = """你是一位专业的 A 股金融分析师。请基于已完成的分析结果，列出不确定性。
 
 要求：
-1. 前提假设：列出分析所依赖的假设条件
-2. 关注风险：黑天鹅风险/需要持续跟踪的变量
-3. 只输出 JSON 格式
+1. 前提假设：列出上述分析所依赖的假设条件（至少 2 条）
+2. 关注风险：列出黑天鹅风险或需要持续跟踪的变量（至少 2 条）
+3. 只输出 JSON 格式，不要其他解释
 
 输出格式：
 {
@@ -694,14 +708,54 @@ class EventAnalyzer:
   "risks": ["风险1", "风险2"]
 }"""
 
-        prompt = f"请评估以下事件分析的不确定性：\n\n{event_text}"
+        # 构建包含前面分析结果的上下文
+        context_parts = [f"【事件】\n{event_text}\n"]
+
+        if classification:
+            context_parts.append(
+                f"【事件定性】\n"
+                f"结论：{classification.get('summary', '未提供')}\n"
+                f"判断：{classification.get('sentiment', '中性')}"
+                f"（置信度 {classification.get('confidence', 0):.0%}）\n"
+            )
+
+        if logic:
+            context_parts.append(
+                f"【逻辑拆解】\n"
+                f"1. 直接影响：{logic.get('direct', '未提供')}\n"
+                f"2. 间接传导：{logic.get('indirect', '未提供')}\n"
+                f"3. 资金面/情绪面：{logic.get('capital', '未提供')}\n"
+            )
+
+        if impact:
+            sectors = impact.get('related_sectors', [])
+            sectors_str = f"关联板块：{', '.join(sectors)}" if sectors else ""
+            context_parts.append(
+                f"【影响推演】\n"
+                f"- 短期：{impact.get('short_term', '未提供')}\n"
+                f"- 中期：{impact.get('medium_term', '未提供')}\n"
+                f"{sectors_str}\n"
+            )
+
+        context_parts.append(
+            "请基于以上已完成的全部分析，评估其不确定性："
+            "列出分析依赖的前提假设和需要关注的风险。"
+        )
+        prompt = "\n".join(context_parts)
 
         try:
             response = self.llm.complete(prompt, system_prompt=system_prompt)
             parsed = self._parse_json_response(response)
+            assumptions = parsed.get("assumptions", [])
+            risks = parsed.get("risks", [])
+            # 兜底：如果 LLM 返回空数组，提供默认提示
+            if not assumptions:
+                assumptions = ["信息不足，无法列出具体假设"]
+            if not risks:
+                risks = ["信息不足，无法列出具体风险"]
             return {
-                "assumptions": parsed.get("assumptions", []),
-                "risks": parsed.get("risks", []),
+                "assumptions": assumptions,
+                "risks": risks,
             }
         except Exception as e:
             logger.error(f"不确定性评估失败: {e}")
