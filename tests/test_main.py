@@ -153,7 +153,7 @@ class TestInteractiveMode:
             "elapsed_seconds": 1.0,
         }
         main.interactive_mode(agent)
-        agent.analyze_event.assert_called_once_with("事件文本", use_rag=True)
+        agent.analyze_event.assert_called_once_with("事件文本", use_rag=True, stock_code='')
 
     @patch("builtins.input", side_effect=["", "q"])
     def test_interactive_empty_input(self, mock_input, capsys):

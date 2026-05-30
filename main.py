@@ -16,6 +16,7 @@ from pathlib import Path
 from config import settings
 from core.agent import EventAnalysisAgent
 from utils.logger import get_logger, setup_logger
+from utils.stock_resolver import resolve_stock_query
 from utils.validators import ValidationError, validate_text_input
 
 logger = get_logger()
@@ -265,7 +266,34 @@ def interactive_mode(agent: EventAnalysisAgent, use_rag: bool = True) -> None:
             break
 
         try:
-            result = agent.analyze_event(user_input, use_rag=use_rag)
+            # 尝试解析股票查询
+            stock_info = resolve_stock_query(user_input)
+            stock_code = ""
+            quote_context = ""
+
+            if stock_info and stock_info.get("quote"):
+                stock_code = stock_info["stock_code"]
+                q = stock_info["quote"]
+                quote_context = (
+                    f"\n【实时行情数据】\n"
+                    f"股票: {stock_info['stock_name']} ({stock_code})\n"
+                    f"最新价: {q['close']:.2f} 元\n"
+                    f"涨跌: {q['change']:+.2f} 元 ({q['change_pct']:+.2f}%)\n"
+                    f"开盘: {q['open']:.2f}  最高: {q['high']:.2f}  最低: {q['low']:.2f}\n"
+                    f"成交量: {q['volume']:,} 手  换手率: {q['turnover']:.2f}%\n"
+                    f"数据日期: {q['date']}\n"
+                )
+                print(f"📊 已获取 {stock_info['stock_name']} 行情数据")
+            elif stock_info:
+                stock_code = stock_info["stock_code"]
+                print(f"⚠️  未能获取 {stock_info['stock_name']} 行情数据，继续分析...")
+
+            # 如果有行情数据，注入到事件文本中
+            event_text = user_input
+            if quote_context:
+                event_text = f"{user_input}\n\n{quote_context}"
+
+            result = agent.analyze_event(event_text, use_rag=use_rag, stock_code=stock_code)
             print_result(result)
         except Exception as e:
             print(f"❌ 错误: {e}")
