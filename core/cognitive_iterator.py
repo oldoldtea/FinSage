@@ -69,7 +69,8 @@ class IterationLogStore:
 
     def __init__(self, db_path: str | None = None) -> None:
         if db_path is None:
-            db_path = Path.home() / ".cache/finsage/iteration_log.db"
+            from config import settings
+            db_path = settings.get_db_path("iteration_log.db")
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -175,6 +176,55 @@ class IterationLogStore:
                 logger.warning(f"日志清理失败: {e}")
                 return 0
 
+    def export_to_json(self, output_path: str) -> int:
+        """导出所有迭代日志到 JSON 文件。"""
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    rows = conn.execute("SELECT * FROM iteration_logs").fetchall()
+                    data = [dict(row) for row in rows]
+            except Exception as e:
+                logger.warning(f"导出迭代日志失败: {e}")
+                return 0
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.info(f"IterationLogStore 导出完成: {output_path} ({len(data)} 条)")
+        return len(data)
+
+    def import_from_json(self, input_path: str) -> int:
+        """从 JSON 文件导入迭代日志。"""
+        with open(input_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        count = 0
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    for item in data:
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO iteration_logs
+                            (log_id, iteration_type, target_id, old_value, new_value, reason, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                item.get("log_id", ""),
+                                item.get("iteration_type", ""),
+                                item.get("target_id", ""),
+                                item.get("old_value"),
+                                item.get("new_value"),
+                                item.get("reason", ""),
+                                item.get("created_at", 0.0),
+                            ),
+                        )
+                        count += 1
+                    conn.commit()
+            except Exception as e:
+                logger.warning(f"导入迭代日志失败: {e}")
+        logger.info(f"IterationLogStore 导入完成: {input_path} ({count}/{len(data)} 条)")
+        return count
+
 
 class StrategyEvolutionStore:
     """策略进化存储。
@@ -184,7 +234,8 @@ class StrategyEvolutionStore:
 
     def __init__(self, db_path: str | None = None) -> None:
         if db_path is None:
-            db_path = Path.home() / ".cache/finsage/strategy_evolution.db"
+            from config import settings
+            db_path = settings.get_db_path("strategy_evolution.db")
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -284,6 +335,57 @@ class StrategyEvolutionStore:
             except Exception as e:
                 logger.warning(f"策略历史查询失败: {e}")
                 return []
+
+    def export_to_json(self, output_path: str) -> int:
+        """导出所有策略进化记录到 JSON 文件。"""
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    rows = conn.execute("SELECT * FROM strategy_evolution").fetchall()
+                    data = [dict(row) for row in rows]
+            except Exception as e:
+                logger.warning(f"导出策略进化记录失败: {e}")
+                return 0
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.info(f"StrategyEvolutionStore 导出完成: {output_path} ({len(data)} 条)")
+        return len(data)
+
+    def import_from_json(self, input_path: str) -> int:
+        """从 JSON 文件导入策略进化记录。"""
+        with open(input_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        count = 0
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    for item in data:
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO strategy_evolution
+                            (evolution_id, horizon, macro_weight, technical_weight, alternative_weight,
+                             sample_count, accuracy, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                item.get("evolution_id", ""),
+                                item.get("horizon", ""),
+                                item.get("macro_weight", 0.0),
+                                item.get("technical_weight", 0.0),
+                                item.get("alternative_weight", 0.0),
+                                item.get("sample_count", 0),
+                                item.get("accuracy", 0.0),
+                                item.get("created_at", 0.0),
+                            ),
+                        )
+                        count += 1
+                    conn.commit()
+            except Exception as e:
+                logger.warning(f"导入策略进化记录失败: {e}")
+        logger.info(f"StrategyEvolutionStore 导入完成: {input_path} ({count}/{len(data)} 条)")
+        return count
 
 
 class VerificationLinker:

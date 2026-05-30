@@ -174,6 +174,24 @@ class Settings:
         return self.get("knowledge.embedder_cache.max_size_gb", 10)
 
     @property
+    def data_dir(self) -> Path:
+        """获取数据根目录。"""
+        return Path(self.get("app.data_dir", "./data")).resolve()
+
+    def get_db_path(self, filename: str) -> Path:
+        """获取数据库文件路径（自动拼接 data_dir）。
+
+        Args:
+            filename: 数据库文件名。
+
+        Returns:
+            完整路径。
+        """
+        path = self.data_dir / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @property
     def data_cache_enabled(self) -> bool:
         """数据缓存是否启用。"""
         return self.get("data_cache.enabled", True)

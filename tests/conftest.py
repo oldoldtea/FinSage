@@ -88,9 +88,29 @@ def mock_embedder_factory():
 
 @pytest.fixture(autouse=True)
 def clear_caches():
-    """每个测试前清理结果缓存和LLM缓存。"""
+    """每个测试前清理结果缓存和LLM缓存，以及临时数据目录。"""
+    import shutil
+    from pathlib import Path
+
+    from config import settings
     from core.agent import ResultCache
     from core.llm_provider import LLMCache
+
     ResultCache().clear()
     LLMCache().clear()
     yield
+    # 测试后清理 data/ 目录下的临时 .db 文件（保留 chroma_db）
+    data_dir = settings.data_dir
+    if data_dir.exists():
+        for f in data_dir.glob("*.db"):
+            try:
+                f.unlink()
+            except Exception:
+                pass
+        # 清理 embeddings 子目录
+        embed_dir = data_dir / "embeddings"
+        if embed_dir.exists():
+            try:
+                shutil.rmtree(embed_dir)
+            except Exception:
+                pass

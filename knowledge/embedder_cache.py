@@ -66,7 +66,8 @@ class EmbeddingDiskCache:
             max_size_gb: 最大缓存大小（GB），超出时触发 LRU 淘汰。
         """
         if cache_dir is None:
-            cache_dir = os.path.expanduser("~/.cache/finsage/embeddings")
+            from config import settings
+            cache_dir = settings.get_db_path("embeddings")
         self.cache_dir = Path(cache_dir)
         self.model_name = model_name or "default"
         self._cache_path = self.cache_dir / self._sanitize_model_name(self.model_name)

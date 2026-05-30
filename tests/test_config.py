@@ -155,3 +155,31 @@ class TestSettings:
     def test_global_settings_instance(self):
         """测试全局 settings 实例可访问。"""
         assert isinstance(settings, Settings)
+
+    def test_data_dir_property(self, tmp_path, monkeypatch):
+        """测试数据目录属性。"""
+        monkeypatch.setenv("FINSAGE_DATA_DIR", str(tmp_path / "mydata"))
+        f = tmp_path / "config.yaml"
+        f.write_text('app:\n  data_dir: "${FINSAGE_DATA_DIR:./data}"\n', encoding="utf-8")
+        s = Settings(config_path=str(f))
+        assert s.data_dir == (tmp_path / "mydata").resolve()
+
+    def test_data_dir_default(self, tmp_path):
+        """测试数据目录默认值。"""
+        f = tmp_path / "config.yaml"
+        f.write_text("app:\n  name: Test\n", encoding="utf-8")
+        s = Settings(config_path=str(f))
+        # 默认值为 ./data，在 tmp_path 下解析
+        expected = (Path.cwd() / "data").resolve()
+        assert s.data_dir == expected
+
+    def test_get_db_path(self, tmp_path, monkeypatch):
+        """测试数据库路径拼接。"""
+        monkeypatch.setenv("FINSAGE_DATA_DIR", str(tmp_path / "dbroot"))
+        f = tmp_path / "config.yaml"
+        f.write_text('app:\n  data_dir: "${FINSAGE_DATA_DIR:./data}"\n', encoding="utf-8")
+        s = Settings(config_path=str(f))
+        db_path = s.get_db_path("test.db")
+        assert db_path.name == "test.db"
+        assert db_path.parent == (tmp_path / "dbroot").resolve()
+        assert db_path.parent.exists()

@@ -230,7 +230,8 @@ class ConclusionStore:
             db_path: 数据库路径，默认 ~/.cache/finsage/conclusions.db。
         """
         if db_path is None:
-            db_path = Path.home() / ".cache/finsage/conclusions.db"
+            from config import settings
+            db_path = settings.get_db_path("conclusions.db")
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -383,6 +384,57 @@ class ConclusionStore:
             except Exception as e:
                 logger.warning(f"结论清空失败: {e}")
                 return 0
+
+    def export_to_json(self, output_path: str) -> int:
+        """导出所有结论到 JSON 文件。"""
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    rows = conn.execute("SELECT * FROM conclusions").fetchall()
+                    data = [dict(row) for row in rows]
+            except Exception as e:
+                logger.warning(f"导出结论失败: {e}")
+                return 0
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.info(f"ConclusionStore 导出完成: {output_path} ({len(data)} 条)")
+        return len(data)
+
+    def import_from_json(self, input_path: str) -> int:
+        """从 JSON 文件导入结论。"""
+        with open(input_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        count = 0
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    for item in data:
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO conclusions
+                            (conclusion_id, content, confidence, applicable_conditions,
+                             historical_cases, status, created_at, source)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                item.get("conclusion_id", ""),
+                                item.get("content", ""),
+                                item.get("confidence", 0.0),
+                                json.dumps(item.get("applicable_conditions", []), ensure_ascii=False),
+                                json.dumps(item.get("historical_cases", []), ensure_ascii=False),
+                                item.get("status", "active"),
+                                item.get("created_at", 0.0),
+                                item.get("source", ""),
+                            ),
+                        )
+                        count += 1
+                    conn.commit()
+            except Exception as e:
+                logger.warning(f"导入结论失败: {e}")
+        logger.info(f"ConclusionStore 导入完成: {input_path} ({count}/{len(data)} 条)")
+        return count
 
 
 class ConflictResolver:

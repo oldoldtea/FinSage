@@ -18,8 +18,10 @@ build/
 dist/
 *.egg-info/
 
-# ChromaDB
+# Data directories (now managed via FINSAGE_DATA_DIR, should not be committed)
+data/
 chroma_db/
+backups/
 
 # IDE
 .vscode/

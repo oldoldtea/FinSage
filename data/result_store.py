@@ -87,7 +87,8 @@ class ResultStore:
             db_path: 数据库路径，默认 ~/.cache/finsage/results.db。
         """
         if db_path is None:
-            db_path = Path.home() / ".cache/finsage/results.db"
+            from config import settings
+            db_path = settings.get_db_path("results.db")
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -322,3 +323,62 @@ class ResultStore:
             except Exception as e:
                 logger.error(f"清空失败: {e}")
                 return 0
+
+    def export_to_json(self, output_path: str) -> int:
+        """导出所有记录到 JSON 文件。
+
+        Args:
+            output_path: 输出文件路径。
+
+        Returns:
+            导出的记录数。
+        """
+        records = self.query(limit=100000)
+        data = [r.to_dict() for r in records]
+        import json
+
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.info(f"ResultStore 导出完成: {output_path} ({len(data)} 条)")
+        return len(data)
+
+    def import_from_json(self, input_path: str) -> int:
+        """从 JSON 文件导入记录。
+
+        Args:
+            input_path: 输入文件路径。
+
+        Returns:
+            导入的记录数。
+        """
+        import json
+
+        with open(input_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        count = 0
+        for item in data:
+            try:
+                result = AnalysisResult(
+                    result_id=item.get("result_id", ""),
+                    event_text=item.get("event_text", ""),
+                    sentiment=item.get("sentiment", "neutral"),
+                    confidence=item.get("confidence", 0.0),
+                    horizon=item.get("horizon", "unknown"),
+                    stock_code=item.get("stock_code", ""),
+                    strategy=item.get("strategy", {}),
+                    logic=item.get("logic", {}),
+                    impact=item.get("impact", {}),
+                    uncertainty=item.get("uncertainty", {}),
+                    thinking_models=item.get("thinking_models", []),
+                    raw_result=item.get("raw_result", {}),
+                    elapsed_seconds=item.get("elapsed_seconds", 0.0),
+                    created_at=item.get("created_at", 0.0),
+                )
+                self.save(result)
+                count += 1
+            except Exception as e:
+                logger.warning(f"导入记录失败: {e}")
+        logger.info(f"ResultStore 导入完成: {input_path} ({count}/{len(data)} 条)")
+        return count

@@ -1,0 +1,45 @@
+# Git
+.git/
+.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+ENV/
+env/
+
+# 测试
+tests/
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# 数据（由 docker-compose 挂载）
+data/
+chroma_db/
+backups/
+keyframes/
+temp/
+
+# 文档和 IDE
+docs/
+*.md
+*.docx
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 日志
+*.log
+logs/
+
+# 其他
+.DS_Store
+*.zip
+*.tar.gz

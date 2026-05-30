@@ -3,6 +3,7 @@ app:
   version: "1.0.0"
   log_level: "INFO"
   disclaimer: "本分析仅供参考，不构成投资建议。投资有风险，入市需谨慎。"
+  data_dir: "${FINSAGE_DATA_DIR:./data}"
 
 llm:
   provider: "${LLM_PROVIDER:kimi}"

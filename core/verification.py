@@ -542,7 +542,8 @@ class VerificationStore:
             db_path: 数据库路径，默认 ~/.cache/finsage/verification.db。
         """
         if db_path is None:
-            db_path = Path.home() / ".cache/finsage/verification.db"
+            from config import settings
+            db_path = settings.get_db_path("verification.db")
         self._db_path = Path(db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -782,3 +783,77 @@ class VerificationStore:
             except Exception as e:
                 logger.error(f"清空验证记录失败: {e}")
                 return 0
+
+    def export_to_json(self, output_path: str) -> int:
+        """导出所有验证记录到 JSON 文件。
+
+        Args:
+            output_path: 输出文件路径。
+
+        Returns:
+            导出的记录数。
+        """
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    rows = conn.execute("SELECT * FROM verification_records").fetchall()
+                    data = [dict(row) for row in rows]
+            except Exception as e:
+                logger.error(f"导出验证记录失败: {e}")
+                return 0
+
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.info(f"VerificationStore 导出完成: {output_path} ({len(data)} 条)")
+        return len(data)
+
+    def import_from_json(self, input_path: str) -> int:
+        """从 JSON 文件导入验证记录。
+
+        Args:
+            input_path: 输入文件路径。
+
+        Returns:
+            导入的记录数。
+        """
+        with open(input_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        count = 0
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    for item in data:
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO verification_records
+                            (record_id, result_id, event_text, predicted_direction,
+                             actual_direction, verification_status, actual_return,
+                             time_horizon, stock_code, predicted_sectors,
+                             verification_date, details, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                item.get("record_id", ""),
+                                item.get("result_id", ""),
+                                item.get("event_text", ""),
+                                item.get("predicted_direction", ""),
+                                item.get("actual_direction", ""),
+                                item.get("verification_status", ""),
+                                item.get("actual_return", 0.0),
+                                item.get("time_horizon", ""),
+                                item.get("stock_code", ""),
+                                item.get("predicted_sectors", "[]"),
+                                item.get("verification_date", 0.0),
+                                item.get("details", ""),
+                                item.get("created_at", 0.0),
+                            ),
+                        )
+                        count += 1
+                    conn.commit()
+            except Exception as e:
+                logger.error(f"导入验证记录失败: {e}")
+        logger.info(f"VerificationStore 导入完成: {input_path} ({count}/{len(data)} 条)")
+        return count

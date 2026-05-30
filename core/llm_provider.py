@@ -49,7 +49,8 @@ class LLMCache:
             max_entries: 最大缓存条目数。
         """
         if cache_db_path is None:
-            cache_db_path = Path.home() / ".cache/finsage/llm_cache.db"
+            from config import settings
+            cache_db_path = settings.get_db_path("llm_cache.db")
         self._db_path = Path(cache_db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._default_ttl = default_ttl
@@ -230,6 +231,53 @@ class LLMCache:
             except Exception as e:
                 logger.warning(f"LLM 缓存清空失败: {e}")
                 return 0
+
+    def export_to_json(self, output_path: str) -> int:
+        """导出所有 LLM 缓存记录到 JSON 文件。"""
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    rows = conn.execute("SELECT * FROM llm_cache").fetchall()
+                    data = [dict(row) for row in rows]
+            except Exception as e:
+                logger.warning(f"导出 LLM 缓存失败: {e}")
+                return 0
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        logger.info(f"LLMCache 导出完成: {output_path} ({len(data)} 条)")
+        return len(data)
+
+    def import_from_json(self, input_path: str) -> int:
+        """从 JSON 文件导入 LLM 缓存记录。"""
+        with open(input_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        count = 0
+        with self._lock:
+            try:
+                with sqlite3.connect(str(self._db_path)) as conn:
+                    for item in data:
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO llm_cache
+                            (key, response, model, created_at, expires_at)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (
+                                item.get("key", ""),
+                                item.get("response", ""),
+                                item.get("model", ""),
+                                item.get("created_at", 0.0),
+                                item.get("expires_at", 0.0),
+                            ),
+                        )
+                        count += 1
+                    conn.commit()
+            except Exception as e:
+                logger.warning(f"导入 LLM 缓存失败: {e}")
+        logger.info(f"LLMCache 导入完成: {input_path} ({count}/{len(data)} 条)")
+        return count
 
 
 def retry_with_backoff(max_retries: int = 3, base_delay: float = 1.0):

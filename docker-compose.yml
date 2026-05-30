@@ -1,0 +1,31 @@
+version: "3.8"
+
+services:
+  finsage:
+    build: .
+    container_name: finsage
+    volumes:
+      - ./data:/app/data
+      - ./chroma_db:/app/chroma_db
+      - ./backups:/app/backups
+      - ./.env:/app/.env:ro
+    environment:
+      - FINSAGE_DATA_DIR=/app/data
+      - CHROMA_DB_PATH=/app/chroma_db
+      - KEYFRAMES_DIR=/app/keyframes
+      - TEMP_DIR=/app/temp
+    env_file:
+      - .env
+    # 交互模式需要 tty
+    tty: true
+    stdin_open: true
+    # 健康检查
+    healthcheck:
+      test: ["CMD", "python", "main.py", "--health-check"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    # 如需暴露端口可取消注释
+    # ports:
+    #   - "8000:8000"

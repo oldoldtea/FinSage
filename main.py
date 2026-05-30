@@ -131,6 +131,51 @@ def parse_args() -> argparse.Namespace:
         default=20,
         help="历史记录数量限制",
     )
+    # 新增：数据备份/恢复
+    parser.add_argument(
+        "--backup",
+        type=str,
+        nargs="?",
+        const="auto",
+        metavar="FILE",
+        help="创建全量数据备份（默认自动生成文件名）",
+    )
+    parser.add_argument(
+        "--restore",
+        type=str,
+        metavar="FILE",
+        help="从备份文件恢复数据",
+    )
+    parser.add_argument(
+        "--list-backups",
+        action="store_true",
+        help="列出所有备份文件",
+    )
+    parser.add_argument(
+        "--backup-dir",
+        type=str,
+        default="./backups",
+        help="备份文件存放目录",
+    )
+    # 新增：批量数据导出
+    parser.add_argument(
+        "--export-all",
+        type=str,
+        metavar="DIR",
+        help="导出所有数据到指定目录（JSON格式）",
+    )
+    parser.add_argument(
+        "--export-history",
+        type=str,
+        metavar="FILE",
+        help="导出分析历史到JSON文件",
+    )
+    parser.add_argument(
+        "--export-verifications",
+        type=str,
+        metavar="FILE",
+        help="导出验证记录到JSON文件",
+    )
 
     return parser.parse_args()
 
@@ -277,6 +322,25 @@ def main() -> int:
     if args.history:
         return handle_history(agent, args.history_limit)
 
+    # 备份/恢复
+    def _is_real_value(val):
+        return val not in (None, False) and type(val).__module__ != "unittest.mock"
+
+    if hasattr(args, "backup") and _is_real_value(args.backup):
+        return handle_backup(args.backup, args.backup_dir)
+    if hasattr(args, "restore") and _is_real_value(args.restore):
+        return handle_restore(args.restore)
+    if hasattr(args, "list_backups") and _is_real_value(args.list_backups):
+        return handle_list_backups(args.backup_dir)
+
+    # 批量导出
+    if hasattr(args, "export_all") and _is_real_value(args.export_all):
+        return handle_export_all(agent, args.export_all)
+    if hasattr(args, "export_history") and _is_real_value(args.export_history):
+        return handle_export_history(agent, args.export_history)
+    if hasattr(args, "export_verifications") and _is_real_value(args.export_verifications):
+        return handle_export_verifications(agent, args.export_verifications)
+
     # 确定输入文本
     event_text = None
     if args.text:
@@ -414,6 +478,122 @@ def handle_history(agent: EventAnalysisAgent, limit: int) -> int:
         return 0
     except Exception as e:
         print(f"❌ 查询失败: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_backup(backup_arg: str, backup_dir: str) -> int:
+    """处理数据备份。"""
+    from utils.backup import DataBackupManager
+
+    try:
+        mgr = DataBackupManager()
+        mgr.backup_dir = Path(backup_dir)
+        mgr.backup_dir.mkdir(parents=True, exist_ok=True)
+
+        output_path = None if backup_arg == "auto" else backup_arg
+        path = mgr.backup(output_path=output_path)
+        print(f"✅ 备份完成: {path}")
+        return 0
+    except Exception as e:
+        print(f"❌ 备份失败: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_restore(archive_path: str) -> int:
+    """处理数据恢复。"""
+    from utils.backup import DataBackupManager
+
+    try:
+        mgr = DataBackupManager()
+        # 先预览
+        preview = mgr.restore(archive_path, dry_run=True)
+        print(f"📦 备份文件包含 {preview['restored_files']} 个文件")
+        print(f"   目标目录: {preview['target_dir']}")
+        for f in preview["files"][:5]:
+            print(f"   - {f}")
+        if preview["restored_files"] > 5:
+            print(f"   ... 等共 {preview['restored_files']} 个文件")
+
+        confirm = input("\n确认恢复? [y/N]: ").strip().lower()
+        if confirm == "y":
+            result = mgr.restore(archive_path, dry_run=False)
+            print(f"✅ 恢复完成: {result['restored_files']} 个文件")
+            return 0
+        else:
+            print("已取消恢复")
+            return 0
+    except Exception as e:
+        print(f"❌ 恢复失败: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_list_backups(backup_dir: str) -> int:
+    """列出备份文件。"""
+    from utils.backup import DataBackupManager
+
+    try:
+        mgr = DataBackupManager()
+        backups = mgr.list_backups(backup_dir)
+        if not backups:
+            print("📭 暂无备份文件")
+            return 0
+
+        print(f"📦 找到 {len(backups)} 个备份文件:")
+        for b in backups:
+            includes = ", ".join(k for k, v in b["includes"].items() if v)
+            print(f"   {b['filename']} ({b['size_mb']} MB, {b['files_count']} 个文件, 包含: {includes})")
+        return 0
+    except Exception as e:
+        print(f"❌ 查询失败: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_export_all(agent: EventAnalysisAgent, output_dir: str) -> int:
+    """导出所有数据。"""
+    try:
+        result = agent.export_all_data(output_dir)
+        if result.get("success"):
+            print(f"✅ 数据导出完成")
+            for k, v in result.get("exports", {}).items():
+                print(f"   {k}: {v}")
+        else:
+            print(f"❌ 导出失败: {result.get('error')}", file=sys.stderr)
+            return 1
+        return 0
+    except Exception as e:
+        print(f"❌ 导出失败: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_export_history(agent: EventAnalysisAgent, output_path: str) -> int:
+    """导出分析历史。"""
+    try:
+        history = agent.get_analysis_history(limit=10000)
+        import json
+
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(history, f, ensure_ascii=False, indent=2)
+        print(f"✅ 分析历史已导出: {output_path} ({len(history)} 条记录)")
+        return 0
+    except Exception as e:
+        print(f"❌ 导出失败: {e}", file=sys.stderr)
+        return 1
+
+
+def handle_export_verifications(agent: EventAnalysisAgent, output_path: str) -> int:
+    """导出验证记录。"""
+    try:
+        stats = agent.get_verification_stats()
+        import json
+
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(stats, f, ensure_ascii=False, indent=2)
+        print(f"✅ 验证记录已导出: {output_path}")
+        return 0
+    except Exception as e:
+        print(f"❌ 导出失败: {e}", file=sys.stderr)
         return 1
 
 

@@ -53,7 +53,8 @@ class ResultCache:
             default_ttl: 默认过期时间（秒），默认 30 分钟。
         """
         if cache_db_path is None:
-            cache_db_path = Path.home() / ".cache/finsage/result_cache.db"
+            from config import settings
+            cache_db_path = settings.get_db_path("result_cache.db")
         self._db_path = Path(cache_db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._default_ttl = default_ttl
@@ -791,6 +792,127 @@ class EventAnalysisAgent:
         except Exception as e:
             logger.error(f"获取验证统计失败: {e}")
             return {"error": str(e)}
+
+    def export_all_data(self, output_dir: str) -> dict[str, Any]:
+        """导出所有数据到指定目录。
+
+        Args:
+            output_dir: 输出目录路径。
+
+        Returns:
+            导出结果汇总。
+        """
+        from pathlib import Path
+
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+
+        exports: dict[str, str] = {}
+        try:
+            path = output / "results.json"
+            count = self.result_store.export_to_json(str(path))
+            exports["results"] = f"{path} ({count} 条)"
+        except Exception as e:
+            exports["results"] = f"失败: {e}"
+
+        try:
+            from core.verification import VerificationStore
+
+            vstore = VerificationStore()
+            path = output / "verifications.json"
+            count = vstore.export_to_json(str(path))
+            exports["verifications"] = f"{path} ({count} 条)"
+        except Exception as e:
+            exports["verifications"] = f"失败: {e}"
+
+        try:
+            from core.cognitive_iterator import IterationLogStore, StrategyEvolutionStore
+
+            it_store = IterationLogStore()
+            path = output / "iteration_logs.json"
+            count = it_store.export_to_json(str(path))
+            exports["iteration_logs"] = f"{path} ({count} 条)"
+
+            se_store = StrategyEvolutionStore()
+            path = output / "strategy_evolution.json"
+            count = se_store.export_to_json(str(path))
+            exports["strategy_evolution"] = f"{path} ({count} 条)"
+        except Exception as e:
+            exports["cognitive_iteration"] = f"失败: {e}"
+
+        try:
+            from core.conflict_resolver import ConclusionStore
+
+            cstore = ConclusionStore()
+            path = output / "conclusions.json"
+            count = cstore.export_to_json(str(path))
+            exports["conclusions"] = f"{path} ({count} 条)"
+        except Exception as e:
+            exports["conclusions"] = f"失败: {e}"
+
+        return {
+            "success": True,
+            "output_dir": str(output),
+            "exports": exports,
+        }
+
+    def import_all_data(self, input_dir: str) -> dict[str, Any]:
+        """从指定目录导入所有数据。
+
+        Args:
+            input_dir: 输入目录路径。
+
+        Returns:
+            导入结果汇总。
+        """
+        from pathlib import Path
+
+        input_path = Path(input_dir)
+        imports: dict[str, str] = {}
+
+        files = {
+            "results": ("results.json", self.result_store),
+            "verifications": ("verifications.json", None),
+            "iteration_logs": ("iteration_logs.json", None),
+            "strategy_evolution": ("strategy_evolution.json", None),
+            "conclusions": ("conclusions.json", None),
+        }
+
+        for key, (filename, store) in files.items():
+            filepath = input_path / filename
+            if not filepath.exists():
+                imports[key] = "文件不存在，跳过"
+                continue
+            try:
+                if key == "results":
+                    count = self.result_store.import_from_json(str(filepath))
+                elif key == "verifications":
+                    from core.verification import VerificationStore
+
+                    count = VerificationStore().import_from_json(str(filepath))
+                elif key == "iteration_logs":
+                    from core.cognitive_iterator import IterationLogStore
+
+                    count = IterationLogStore().import_from_json(str(filepath))
+                elif key == "strategy_evolution":
+                    from core.cognitive_iterator import StrategyEvolutionStore
+
+                    count = StrategyEvolutionStore().import_from_json(str(filepath))
+                elif key == "conclusions":
+                    from core.conflict_resolver import ConclusionStore
+
+                    count = ConclusionStore().import_from_json(str(filepath))
+                else:
+                    count = 0
+                imports[key] = f"{count} 条"
+            except Exception as e:
+                imports[key] = f"失败: {e}"
+
+        return {
+            "success": True,
+            "input_dir": str(input_path),
+            "imports": imports,
+        }
 
     def health_check(self) -> dict[str, Any]:
         """Agent 健康检查。
