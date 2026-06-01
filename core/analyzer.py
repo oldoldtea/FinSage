@@ -13,6 +13,7 @@ from core.conflict_resolver import ConflictResolver, Conclusion
 from core.dynamic_analyzer import AnalysisHorizon, DynamicAnalyzer
 from core.llm_provider import BaseLLM, LLMFactory
 from core.rag_pipeline import RAGPipeline
+from core.realtime_enricher import RealTimeDataEnricher
 from knowledge.resource_classifier import ResourceClassifier
 from knowledge.thinking_models import ThinkingModelExtractor, ThinkingModelStore
 from utils.logger import get_logger
@@ -56,6 +57,7 @@ class EventAnalyzer:
         self.thinking_store = thinking_model_store or ThinkingModelStore()
         self.conflict_resolver = conflict_resolver or ConflictResolver()
         self.dynamic = DynamicAnalyzer()
+        self.realtime_enricher = RealTimeDataEnricher()
 
     def analyze(
         self,
@@ -80,9 +82,15 @@ class EventAnalyzer:
         logger.info(f"开始分析事件: {event_text[:100]}...")
 
         try:
+            # 【增强】实时数据注入：行情 + 走势 + 新闻 + 公告
+            enriched = self.realtime_enricher.enrich(event_text)
+            analysis_input = enriched["enriched_text"]
+            stock_code = enriched.get("stock_code", "")
+            logger.info(f"实时数据增强完成: stock={stock_code}, quote={'有' if enriched.get('quote') else '无'}, trend={'有' if enriched.get('recent_trend') else '无'}")
+
             # 0. 资源分类（新增）
             resource_info = self.classifier.process_resource(
-                text=event_text,
+                text=analysis_input,
                 source="event_analysis",
                 resource_type="text",
             )
@@ -93,21 +101,21 @@ class EventAnalyzer:
             strategy = self.dynamic.get_strategy(horizon)
 
             # 2. 检索相关思维模式（新增）
-            thinking_models = self._retrieve_thinking_models(event_text)
+            thinking_models = self._retrieve_thinking_models(analysis_input)
 
             if use_parallel:
                 # 并行执行定性 + 影响推演，不确定性量化依赖前两者的结果
                 classification, impact, uncertainty = self._analyze_parallel(
-                    event_text, strategy, resource_info
+                    analysis_input, strategy, resource_info
                 )
             else:
                 # 串行执行（兼容旧模式）
                 classification = self._classify_event(
-                    event_text, strategy, resource_info
+                    analysis_input, strategy, resource_info
                 )
-                impact = self._predict_impact(event_text, strategy)
+                impact = self._predict_impact(analysis_input, strategy)
                 uncertainty = self._assess_uncertainty(
-                    event_text,
+                    analysis_input,
                     classification=classification,
                     logic=None,
                     impact=impact,
@@ -115,7 +123,7 @@ class EventAnalyzer:
 
             # 4. 逻辑拆解（依赖定性结果，串行执行）
             logic = self._analyze_logic(
-                event_text, strategy, thinking_models, use_rag=use_rag
+                analysis_input, strategy, thinking_models, use_rag=use_rag
             )
 
             # 5. 构建结论
@@ -161,6 +169,14 @@ class EventAnalyzer:
                 "impact": impact,
                 "uncertainty": uncertainty,
                 "raw_text": event_text,
+                "analysis_input": analysis_input,  # 增强后的输入（含实时数据）
+                "stock_code": stock_code,  # 识别的股票代码
+                "realtime_data": {
+                    "quote": enriched.get("quote"),
+                    "recent_trend": enriched.get("recent_trend"),
+                    "related_news": enriched.get("related_news"),
+                    "announcements": enriched.get("announcements"),
+                },
                 # 新增字段
                 "resource_classification": resource_info.get("classification"),
                 "strategy": strategy.to_dict(),
@@ -829,8 +845,29 @@ class EventAnalyzer:
         logic = result.get("logic", {})
         impact = result.get("impact", {})
         uncertainty = result.get("uncertainty", {})
+        realtime = result.get("realtime_data", {})
 
-        lines = [
+        lines = []
+
+        # 实时数据摘要（如果有）
+        quote = realtime.get("quote")
+        trend = realtime.get("recent_trend")
+        if quote or trend:
+            lines.append("【实时数据摘要】")
+            if quote:
+                lines.append(
+                    f"当前股价: {quote['close']:.2f} 元 "
+                    f"({quote['change_pct']:+.2f}%)"
+                )
+            if trend:
+                lines.append(
+                    f"技术走势: 5日{trend['change_5d_pct']:+.2f}% / "
+                    f"20日{trend['change_20d_pct']:+.2f}% | "
+                    f"5日线{trend['ma5']:.2f} / 10日线{trend['ma10']:.2f} / 20日线{trend['ma20']:.2f}"
+                )
+            lines.append("")
+
+        lines.extend([
             "【事件定性】",
             result.get("event_summary", ""),
             "",
@@ -845,7 +882,7 @@ class EventAnalyzer:
             "【影响推演】",
             f"- 短期（1-3天）：{impact.get('short_term', '暂无分析')}",
             f"- 中期（1-3月）：{impact.get('medium_term', '暂无分析')}",
-        ]
+        ])
 
         related = impact.get("related_sectors", [])
         if related:
