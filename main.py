@@ -107,7 +107,7 @@ def parse_args() -> argparse.Namespace:
         "--actual-return",
         type=float,
         default=0.0,
-        help="实际收益率（用于 --verify，如 0.05 表示 5%）",
+        help="实际收益率（用于 --verify，如 0.05 表示 5%%）",
     )
     # 新增：认知迭代
     parser.add_argument(

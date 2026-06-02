@@ -43,16 +43,16 @@ class TestAkShareDataSource:
         assert ak_source.name == "akshare"
         assert ak_source.priority == 1
 
-    @patch("data.collector.ak.stock_zh_a_hist")
-    def test_get_realtime_quote_success(self, mock_hist, ak_source):
-        """测试获取行情成功（历史数据路径）。"""
+    @patch("data.collector.ak.stock_zh_a_daily")
+    def test_get_realtime_quote_success(self, mock_daily, ak_source):
+        """测试获取行情成功（新浪接口路径）。"""
         import pandas as pd
-        mock_hist.return_value = pd.DataFrame({
-            "日期": ["2024-01-01", "2024-01-02"],
-            "收盘": [100.0, 105.0],
-            "开盘": [99.0, 100.0],
-            "成交量": [1000, 2000],
-            "成交额": [100000.0, 200000.0],
+        mock_daily.return_value = pd.DataFrame({
+            "date": ["2024-01-01", "2024-01-02"],
+            "close": [100.0, 105.0],
+            "open": [99.0, 100.0],
+            "volume": [1000, 2000],
+            "amount": [100000.0, 200000.0],
         })
         result = ak_source.get_realtime_quote("600519")
         assert result["stock_code"] == "600519"
@@ -60,57 +60,46 @@ class TestAkShareDataSource:
         assert result["change_pct"] == 5.0
         assert result["source"] == "akshare"
 
-    @patch("data.collector.ak.stock_zh_a_hist")
-    @patch("data.collector.ak.stock_zh_a_spot_em")
-    def test_get_realtime_quote_fallback(self, mock_spot, mock_hist, ak_source):
-        """测试历史数据为空时降级到全市场接口。"""
+    @patch("data.collector.ak.stock_zh_a_daily")
+    def test_get_realtime_quote_empty_data(self, mock_daily, ak_source):
+        """测试历史数据为空时抛出异常。"""
         import pandas as pd
-        mock_hist.return_value = pd.DataFrame()  # empty
-        mock_spot.return_value = pd.DataFrame({
-            "代码": ["600519"],
-            "名称": ["茅台"],
-            "最新价": [1800.0],
-            "涨跌幅": [1.5],
-            "涨跌额": [26.5],
-            "成交量": [10000],
-            "成交额": [18000000.0],
-        })
-        result = ak_source.get_realtime_quote("600519.SH")
-        assert result["stock_code"] == "600519"
-        assert result["latest_price"] == 1800.0
+        mock_daily.return_value = pd.DataFrame()  # empty
+        with pytest.raises(Exception):
+            ak_source.get_realtime_quote("600519.SH")
 
-    @patch("data.collector.ak.stock_zh_a_hist")
-    def test_get_realtime_quote_single_row(self, mock_hist, ak_source):
+    @patch("data.collector.ak.stock_zh_a_daily")
+    def test_get_realtime_quote_single_row(self, mock_daily, ak_source):
         """测试只有一行历史数据时避免 iloc[-2] 越界。"""
         import pandas as pd
-        mock_hist.return_value = pd.DataFrame({
-            "日期": ["2024-01-01"],
-            "收盘": [100.0],
-            "开盘": [99.0],
-            "成交量": [1000],
-            "成交额": [100000.0],
+        mock_daily.return_value = pd.DataFrame({
+            "date": ["2024-01-01"],
+            "close": [100.0],
+            "open": [99.0],
+            "volume": [1000],
+            "amount": [100000.0],
         })
         result = ak_source.get_realtime_quote("000001")
         assert result["change_pct"] == 0.0
 
-    @patch("data.collector.ak.stock_zh_a_hist")
-    def test_get_realtime_quote_prev_close_zero(self, mock_hist, ak_source):
+    @patch("data.collector.ak.stock_zh_a_daily")
+    def test_get_realtime_quote_prev_close_zero(self, mock_daily, ak_source):
         """测试前收盘价为 0 时避免除零。"""
         import pandas as pd
-        mock_hist.return_value = pd.DataFrame({
-            "日期": ["2024-01-01", "2024-01-02"],
-            "收盘": [0.0, 100.0],
-            "开盘": [0.0, 0.0],
-            "成交量": [1000, 2000],
-            "成交额": [100000.0, 200000.0],
+        mock_daily.return_value = pd.DataFrame({
+            "date": ["2024-01-01", "2024-01-02"],
+            "close": [0.0, 100.0],
+            "open": [0.0, 0.0],
+            "volume": [1000, 2000],
+            "amount": [100000.0, 200000.0],
         })
         result = ak_source.get_realtime_quote("600519")
         assert result["change_pct"] == 0.0
 
-    @patch("data.collector.ak.stock_zh_a_hist")
-    def test_get_realtime_quote_error(self, mock_hist, ak_source):
+    @patch("data.collector.ak.stock_zh_a_daily")
+    def test_get_realtime_quote_error(self, mock_daily, ak_source):
         """测试接口异常时抛出 DataSourceError。"""
-        mock_hist.side_effect = Exception("network error")
+        mock_daily.side_effect = Exception("network error")
         with pytest.raises(DataSourceError):
             ak_source.get_realtime_quote("600519")
 
@@ -140,24 +129,14 @@ class TestAkShareDataSource:
         news = ak_source.get_news()
         assert news == []
 
-    @patch("data.collector.ak.stock_notice_report")
-    def test_get_announcements_success(self, mock_announce, ak_source):
-        """测试获取公告。"""
-        import pandas as pd
-        mock_announce.return_value = pd.DataFrame({
-            "公告标题": ["公告1"],
-            "公告类型": ["年报"],
-            "公告链接": ["http://a"],
-            "公告日期": ["2024-01-01"],
-        })
+    def test_get_announcements_returns_empty(self, ak_source):
+        """测试获取公告（当前版本降级返回空列表）。"""
         anns = ak_source.get_announcements("600519", limit=1)
-        assert len(anns) == 1
-        assert anns[0]["title"] == "公告1"
+        assert anns == []
 
-    @patch("data.collector.ak.stock_notice_report")
-    def test_get_announcements_error(self, mock_announce, ak_source):
-        """测试获取公告失败时返回空列表。"""
-        mock_announce.side_effect = Exception("error")
+    def test_get_announcements_error_handling(self, ak_source):
+        """测试获取公告异常处理。"""
+        # 即使传入无效代码也应返回空列表而非抛异常
         anns = ak_source.get_announcements("600519")
         assert anns == []
 

@@ -7,6 +7,7 @@
 from datetime import datetime, timedelta
 from typing import Any
 
+from core.technical_analyzer import TechnicalAnalyzer
 from data.collector import DataCollector
 from knowledge.indexer import DocumentIndexer
 from knowledge.vector_store import VectorStore
@@ -40,12 +41,14 @@ class RealTimeDataEnricher:
         self,
         event_text: str,
         stock_code: str | None = None,
+        event_date: datetime | None = None,
     ) -> dict[str, Any]:
         """增强事件文本，注入实时数据。
 
         Args:
             event_text: 原始事件文本。
             stock_code: 股票代码（可选，未提供时自动识别）。
+            event_date: 事件发生日期（用于时间对齐，避免使用未来数据）。
 
         Returns:
             包含增强后文本和元数据的字典。
@@ -60,6 +63,7 @@ class RealTimeDataEnricher:
             "stock_code": stock_code,
             "quote": None,
             "recent_trend": None,
+            "technical_analysis": None,
             "related_news": [],
             "announcements": [],
         }
@@ -77,12 +81,24 @@ class RealTimeDataEnricher:
         except Exception as e:
             logger.warning(f"获取 {stock_code} 行情失败: {e}")
 
-        # 3. 获取近期走势（近20日K线）
+        # 3. 获取近期走势（近20日K线）+ 技术指标分析
         try:
             trend = self._get_recent_trend(stock_code)
             enrichments["recent_trend"] = trend
+
+            # 获取原始K线数据用于技术指标分析（时间对齐）
+            kline_df = self._get_kline_data(stock_code, days=60, event_date=event_date)
+            if kline_df is not None and not kline_df.empty:
+                tech_analyzer = TechnicalAnalyzer()
+                technical = tech_analyzer.analyze(kline_df, event_date=event_date)
+                enrichments["technical_analysis"] = technical
+                logger.info(
+                    f"技术指标分析完成: stock={stock_code}, "
+                    f"rating={technical.get('overall_rating', '-')}, "
+                    f"score={technical.get('overall_score', 0):.1f}"
+                )
         except Exception as e:
-            logger.warning(f"获取 {stock_code} 走势失败: {e}")
+            logger.warning(f"获取 {stock_code} 走势/技术指标失败: {e}")
 
         # 4. 获取相关新闻
         try:
@@ -106,6 +122,65 @@ class RealTimeDataEnricher:
             **enrichments,
         }
 
+    def _get_kline_data(
+        self,
+        stock_code: str,
+        days: int = 60,
+        event_date: datetime | None = None,
+    ) -> Any:
+        """获取K线原始数据。
+
+        Args:
+            stock_code: 6位股票代码。
+            days: 获取天数。
+            event_date: 事件发生日期，用于时间对齐。
+
+        Returns:
+            DataFrame 或 None。
+        """
+        try:
+            import akshare as ak
+
+            exchange = "sh" if stock_code.startswith(("6", "9")) else "sz"
+
+            if event_date:
+                # 时间对齐：获取事件日期之前的数据
+                end = event_date
+                start = end - timedelta(days=days + 20)
+            else:
+                end = datetime.now()
+                start = end - timedelta(days=days + 20)
+
+            df = ak.stock_zh_a_daily(
+                symbol=f"{exchange}{stock_code}",
+                start_date=start.strftime("%Y%m%d"),
+                end_date=end.strftime("%Y%m%d"),
+                adjust="qfq",
+            )
+
+            if df.empty:
+                return None
+
+            # 标准化列名
+            df = df.rename(columns={
+                "open": "open",
+                "high": "high",
+                "low": "low",
+                "close": "close",
+                "volume": "volume",
+            })
+
+            # 确保 date 列存在
+            if "date" not in df.columns:
+                df = df.reset_index()
+                if "index" in df.columns:
+                    df = df.rename(columns={"index": "date"})
+
+            return df
+        except Exception as e:
+            logger.warning(f"获取K线数据失败: {e}")
+            return None
+
     def _get_recent_trend(self, stock_code: str, days: int = 20) -> dict[str, Any] | None:
         """获取近期走势数据。
 
@@ -117,20 +192,8 @@ class RealTimeDataEnricher:
             走势数据字典。
         """
         try:
-            import akshare as ak
-
-            exchange = "sh" if stock_code.startswith(("6", "9")) else "sz"
-            end = datetime.now()
-            start = end - timedelta(days=days + 10)  # 多取几天避免节假日
-
-            df = ak.stock_zh_a_daily(
-                symbol=f"{exchange}{stock_code}",
-                start_date=start.strftime("%Y%m%d"),
-                end_date=end.strftime("%Y%m%d"),
-                adjust="qfq",
-            )
-
-            if df.empty or len(df) < 5:
+            df = self._get_kline_data(stock_code, days=days)
+            if df is None or df.empty or len(df) < 5:
                 return None
 
             # 计算技术指标
@@ -273,6 +336,34 @@ class RealTimeDataEnricher:
                 f"20日区间: {trend['low_20d']:.2f} - {trend['high_20d']:.2f}\n"
                 f"量能比(5日/20日): {trend['volume_ratio']:.2f}\n"
             )
+
+        # 短线技术指标
+        technical = enrichments.get("technical_analysis")
+        if technical and "error" not in technical:
+            ta_parts = ["【短线技术指标】\n"]
+            
+            momentum = technical.get("momentum", {})
+            if momentum:
+                rsi = momentum.get("rsi6")
+                if rsi is not None:
+                    ta_parts.append(f"RSI(6): {rsi} ({momentum.get('rsi_signal', '')})\n")
+                macd_sig = momentum.get("macd_signal", "")
+                if macd_sig:
+                    ta_parts.append(f"MACD: {macd_sig}\n")
+            
+            volatility = technical.get("volatility", {})
+            if volatility and "error" not in volatility:
+                ta_parts.append(f"布林带: {volatility.get('boll_position', '')}\n")
+            
+            vol = technical.get("volume", {})
+            if vol and "error" not in vol:
+                ta_parts.append(f"量价: {vol.get('price_volume_relation', '')}\n")
+            
+            ta_parts.append(
+                f"综合评级: {technical.get('overall_rating', '-')} "
+                f"(评分: {technical.get('overall_score', 0):.1f})\n"
+            )
+            parts.append("".join(ta_parts))
 
         # 相关新闻
         news = enrichments.get("related_news", [])

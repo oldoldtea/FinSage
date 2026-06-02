@@ -228,8 +228,8 @@ class EventAnalysisAgent:
         logger.info(f"Agent 开始分析事件 ({len(cleaned_text)} 字符)")
 
         try:
-            # 执行分析（传入时间周期和 RAG 开关）
-            result = self.analyzer.analyze(cleaned_text, horizon=horizon, use_rag=use_rag)
+            # 执行分析（传入时间周期、RAG 开关和股票代码）
+            result = self.analyzer.analyze(cleaned_text, horizon=horizon, use_rag=use_rag, stock_code=stock_code)
 
             # 格式化输出
             formatted = self.analyzer.format_output(result)

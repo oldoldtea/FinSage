@@ -11,9 +11,13 @@ from typing import Any
 
 from core.conflict_resolver import ConflictResolver, Conclusion
 from core.dynamic_analyzer import AnalysisHorizon, DynamicAnalyzer
+from core.event_time_extractor import EventTimeExtractor
+from core.industry_impact import IndustryImpactAssessor
 from core.llm_provider import BaseLLM, LLMFactory
 from core.rag_pipeline import RAGPipeline
 from core.realtime_enricher import RealTimeDataEnricher
+from core.stock_event_linker import StockEventLinker
+from core.technical_analyzer import TechnicalAnalyzer
 from knowledge.resource_classifier import ResourceClassifier
 from knowledge.thinking_models import ThinkingModelExtractor, ThinkingModelStore
 from utils.logger import get_logger
@@ -58,6 +62,10 @@ class EventAnalyzer:
         self.conflict_resolver = conflict_resolver or ConflictResolver()
         self.dynamic = DynamicAnalyzer()
         self.realtime_enricher = RealTimeDataEnricher()
+        self.stock_linker = StockEventLinker(llm=self.llm)
+        self.time_extractor = EventTimeExtractor()
+        self.technical_analyzer = TechnicalAnalyzer()
+        self.industry_assessor = IndustryImpactAssessor()
 
     def analyze(
         self,
@@ -66,8 +74,16 @@ class EventAnalyzer:
         use_parallel: bool = True,
         check_conflicts: bool = True,
         use_rag: bool = True,
+        stock_code: str | None = None,
     ) -> dict[str, Any]:
         """执行完整的事件分析。
+
+        分析流程：
+        1. 实时数据增强（行情、走势、新闻）
+        2. 事件-股票关联性判断（如指定了股票）
+        3. 事件定性 + 影响推演 + 逻辑拆解
+        4. 冲突检测与消解
+        5. 结果格式化
 
         Args:
             event_text: 新闻/公告文本。
@@ -75,6 +91,7 @@ class EventAnalyzer:
             use_parallel: 是否启用 LLM 并行调用（默认开启）。
             check_conflicts: 是否检测与历史结论的冲突（默认开启）。
             use_rag: 是否启用 RAG 检索增强（默认开启）。
+            stock_code: 指定的股票代码（优先于自动识别）。
 
         Returns:
             结构化分析结果字典。
@@ -82,34 +99,60 @@ class EventAnalyzer:
         logger.info(f"开始分析事件: {event_text[:100]}...")
 
         try:
-            # 【增强】实时数据注入：行情 + 走势 + 新闻 + 公告
-            enriched = self.realtime_enricher.enrich(event_text)
-            analysis_input = enriched["enriched_text"]
-            stock_code = enriched.get("stock_code", "")
-            logger.info(f"实时数据增强完成: stock={stock_code}, quote={'有' if enriched.get('quote') else '无'}, trend={'有' if enriched.get('recent_trend') else '无'}")
+            # 【Step 0】事件时间提取
+            time_info = self.time_extractor.extract(event_text)
+            event_date = time_info.get("event_date")
+            logger.info(
+                f"时间提取: date={time_info.get('event_date_str')}, "
+                f"confidence={time_info.get('confidence'):.2f}, "
+                f"needs_input={time_info.get('needs_user_input')}"
+            )
 
-            # 0. 资源分类（新增）
+            # 【Step 1】实时数据注入：行情 + 走势 + 新闻 + 公告（传入 event_date 用于时间对齐）
+            enriched = self.realtime_enricher.enrich(
+                event_text, stock_code=stock_code, event_date=event_date
+            )
+            analysis_input = enriched["enriched_text"]
+            detected_stock = enriched.get("stock_code", "")
+            logger.info(
+                f"实时数据增强完成: stock={detected_stock}, "
+                f"quote={'有' if enriched.get('quote') else '无'}, "
+                f"trend={'有' if enriched.get('recent_trend') else '无'}, "
+                f"technical={'有' if enriched.get('technical_analysis') else '无'}"
+            )
+
+            # 【Step 2】事件-股票关联性判断（如果指定了股票）
+            linkage = None
+            if detected_stock:
+                linkage = self._analyze_stock_linkage(event_text, detected_stock)
+                logger.info(
+                    f"关联性分析: stock={detected_stock}, "
+                    f"related={linkage.get('is_related')}, "
+                    f"score={linkage.get('relevance_score', 0):.2f}, "
+                    f"type={linkage.get('analysis_type')}"
+                )
+
+            # 【Step 3】资源分类
             resource_info = self.classifier.process_resource(
                 text=analysis_input,
                 source="event_analysis",
                 resource_type="text",
             )
 
-            # 1. 动态策略检测（新增）
+            # 【Step 4】动态策略检测
             if horizon is None:
                 horizon = self.dynamic.detect_horizon(event_text)
             strategy = self.dynamic.get_strategy(horizon)
 
-            # 2. 检索相关思维模式（新增）
+            # 【Step 5】检索相关思维模式
             thinking_models = self._retrieve_thinking_models(analysis_input)
 
+            # 【Step 6】核心分析：定性 + 影响推演 + 不确定性
             if use_parallel:
-                # 并行执行定性 + 影响推演，不确定性量化依赖前两者的结果
                 classification, impact, uncertainty = self._analyze_parallel(
                     analysis_input, strategy, resource_info
                 )
             else:
-                # 串行执行（兼容旧模式）
                 classification = self._classify_event(
                     analysis_input, strategy, resource_info
                 )
@@ -121,12 +164,38 @@ class EventAnalyzer:
                     impact=impact,
                 )
 
-            # 4. 逻辑拆解（依赖定性结果，串行执行）
+            # 【Step 7】短线技术指标分析（基于时间对齐后的K线数据）
+            technical_analysis = enriched.get("technical_analysis")
+
+            # 【Step 8】行业影响评估
+            stock_name = ""
+            if detected_stock:
+                try:
+                    import akshare as ak
+                    df = ak.stock_individual_info_em(symbol=detected_stock)
+                    if not df.empty:
+                        info = dict(zip(df["item"], df["value"]))
+                        stock_name = info.get("股票简称", "")
+                except Exception:
+                    pass
+
+            tech_score = 0.0
+            if technical_analysis and "overall_score" in technical_analysis:
+                tech_score = technical_analysis["overall_score"]
+
+            industry_impact = self.industry_assessor.assess(
+                event_text=event_text,
+                stock_code=detected_stock,
+                stock_name=stock_name,
+                technical_score=tech_score,
+            )
+
+            # 【Step 9】逻辑拆解
             logic = self._analyze_logic(
                 analysis_input, strategy, thinking_models, use_rag=use_rag
             )
 
-            # 5. 构建结论
+            # 【Step 7】构建结论
             new_conclusion = Conclusion(
                 content=classification.get("summary", ""),
                 confidence=classification.get("confidence", 0.5),
@@ -135,24 +204,20 @@ class EventAnalyzer:
                 source="event_analysis",
             )
 
-            # 6. 冲突检测与消解（新增：集成到主流程）
+            # 【Step 8】冲突检测与消解
             conflict_analysis = None
             if check_conflicts:
                 conflict_analysis = self._check_conflicts(new_conclusion)
-                # 如果有冲突，将冲突信息融入结论
                 if conflict_analysis and conflict_analysis.get("has_conflict"):
                     new_conclusion = self._enrich_conclusion_with_conflicts(
                         new_conclusion, conflict_analysis
                     )
-                # _check_conflicts 在无历史结论时返回 None，此时 batch_resolve 未被调用
-                # 需要补充保存新结论
                 if conflict_analysis is None:
                     self.conflict_resolver.save_conclusion(new_conclusion)
             else:
-                # check_conflicts=False 时，直接保存新结论
                 self.conflict_resolver.save_conclusion(new_conclusion)
 
-            # 置信度校准（认知迭代）
+            # 【Step 9】置信度校准
             raw_confidence = classification.get("confidence", 0.5)
             calibrated_confidence = self._calibrate_confidence(
                 raw_confidence=raw_confidence,
@@ -169,15 +234,20 @@ class EventAnalyzer:
                 "impact": impact,
                 "uncertainty": uncertainty,
                 "raw_text": event_text,
-                "analysis_input": analysis_input,  # 增强后的输入（含实时数据）
-                "stock_code": stock_code,  # 识别的股票代码
+                "analysis_input": analysis_input,
+                "stock_code": detected_stock,
+                "event_time": time_info,
                 "realtime_data": {
                     "quote": enriched.get("quote"),
                     "recent_trend": enriched.get("recent_trend"),
                     "related_news": enriched.get("related_news"),
                     "announcements": enriched.get("announcements"),
                 },
-                # 新增字段
+                "technical_analysis": technical_analysis,
+                "industry_impact": industry_impact,
+                # 关联性分析结果
+                "linkage": linkage,
+                # 其他字段
                 "resource_classification": resource_info.get("classification"),
                 "strategy": strategy.to_dict(),
                 "horizon": horizon.value if horizon else "unknown",
@@ -203,6 +273,46 @@ class EventAnalyzer:
         except Exception as e:
             logger.error(f"事件分析失败: {e}")
             raise AnalysisError(f"分析失败: {e}")
+
+    def _analyze_stock_linkage(self, event_text: str, stock_code: str) -> dict[str, Any]:
+        """分析事件与股票的关联性。
+
+        Args:
+            event_text: 事件文本。
+            stock_code: 股票代码。
+
+        Returns:
+            关联性分析结果。
+        """
+        try:
+            # 尝试获取股票名称和主营业务
+            stock_name = ""
+            stock_business = ""
+            try:
+                import akshare as ak
+                df = ak.stock_individual_info_em(symbol=stock_code)
+                if not df.empty:
+                    info = dict(zip(df["item"], df["value"]))
+                    stock_name = info.get("股票简称", "")
+                    stock_business = info.get("主营业务", "")
+            except Exception:
+                pass
+
+            return self.stock_linker.analyze_linkage(
+                event_text=event_text,
+                stock_code=stock_code,
+                stock_name=stock_name,
+                stock_business=stock_business,
+            )
+        except Exception as e:
+            logger.error(f"关联性分析失败: {e}")
+            return {
+                "is_related": True,  # 默认继续分析
+                "relevance_score": 0.5,
+                "reasoning": f"关联性分析出错，默认继续: {e}",
+                "analysis_type": "unknown",
+                "relevant_stocks": [],
+            }
 
     def _calibrate_confidence(
         self,
@@ -846,10 +956,49 @@ class EventAnalyzer:
         impact = result.get("impact", {})
         uncertainty = result.get("uncertainty", {})
         realtime = result.get("realtime_data", {})
+        linkage = result.get("linkage")
+        stock_code = result.get("stock_code", "")
 
         lines = []
 
-        # 实时数据摘要（如果有）
+        # === 关联性判断 ===
+        if linkage and stock_code:
+            is_related = linkage.get("is_related", False)
+            score = linkage.get("relevance_score", 0)
+            reasoning = linkage.get("reasoning", "")
+            analysis_type = linkage.get("analysis_type", "unknown")
+
+            lines.append("【事件-股票关联性判断】")
+            if is_related:
+                lines.append(f"✅ 该事件与股票 {stock_code} 存在关联（关联度: {score:.0%}）")
+                lines.append(f"   关联类型: {analysis_type}")
+            else:
+                lines.append(f"⚠️  该事件与股票 {stock_code} 关联度较低（{score:.0%}）")
+                lines.append(f"   原因: {reasoning}")
+
+                # 推荐相关股票
+                relevant = linkage.get("relevant_stocks", [])
+                if relevant:
+                    lines.append("   推荐关注的相关股票:")
+                    for s in relevant[:5]:
+                        lines.append(
+                            f"   • {s.get('code', '')} {s.get('name', '')} - {s.get('reason', '')}"
+                        )
+            lines.append("")
+
+        # === 事件时间 ===
+        event_time = result.get("event_time", {})
+        if event_time:
+            lines.append("【事件时间】")
+            if event_time.get("event_date_str"):
+                lines.append(f"提取日期: {event_time['event_date_str']}")
+                lines.append(f"置信度: {event_time.get('confidence', 0):.0%}")
+                lines.append(f"来源: {event_time.get('source', '')}")
+            else:
+                lines.append("⚠️ 未能从文本中提取事件日期，分析基于当前数据")
+            lines.append("")
+
+        # === 实时数据摘要 ===
         quote = realtime.get("quote")
         trend = realtime.get("recent_trend")
         if quote or trend:
@@ -860,13 +1009,24 @@ class EventAnalyzer:
                     f"({quote['change_pct']:+.2f}%)"
                 )
             if trend:
-                lines.append(
-                    f"技术走势: 5日{trend['change_5d_pct']:+.2f}% / "
-                    f"20日{trend['change_20d_pct']:+.2f}% | "
-                    f"5日线{trend['ma5']:.2f} / 10日线{trend['ma10']:.2f} / 20日线{trend['ma20']:.2f}"
-                )
+                trend_parts = []
+                if 'change_5d_pct' in trend:
+                    trend_parts.append(f"5日{trend['change_5d_pct']:+.2f}%")
+                if 'change_20d_pct' in trend:
+                    trend_parts.append(f"20日{trend['change_20d_pct']:+.2f}%")
+                trend_str = " / ".join(trend_parts)
+                ma_parts = []
+                if 'ma5' in trend:
+                    ma_parts.append(f"5日线{trend['ma5']:.2f}")
+                if 'ma10' in trend:
+                    ma_parts.append(f"10日线{trend['ma10']:.2f}")
+                if 'ma20' in trend:
+                    ma_parts.append(f"20日线{trend['ma20']:.2f}")
+                ma_str = " / ".join(ma_parts)
+                lines.append(f"技术走势: {trend_str} | {ma_str}")
             lines.append("")
 
+        # === 事件定性 ===
         lines.extend([
             "【事件定性】",
             result.get("event_summary", ""),
@@ -888,6 +1048,83 @@ class EventAnalyzer:
         if related:
             lines.append(f"- 关联板块：{', '.join(related)}")
 
+        # === 短线技术指标分析 ===
+        technical = result.get("technical_analysis")
+        if technical and "error" not in technical:
+            lines.extend(["", "【短线技术指标分析】"])
+            price = technical.get("price", {})
+            if price:
+                lines.append(
+                    f"最新价: {price.get('latest', '-')} 元 "
+                    f"({price.get('change_pct', 0):+.2f}%)"
+                )
+            
+            ma = technical.get("moving_averages", {})
+            if ma:
+                lines.append(f"均线排列: {ma.get('arrangement', '-')}")
+                lines.append(
+                    f"MA5: {ma.get('ma5', '-')} | MA10: {ma.get('ma10', '-')} | "
+                    f"MA20: {ma.get('ma20', '-')}"
+                )
+            
+            vol = technical.get("volume", {})
+            if vol and "error" not in vol:
+                lines.append(f"量价关系: {vol.get('price_volume_relation', '-')}")
+                lines.append(f"量能比(5日/20日): {vol.get('ratio_20', '-')}")
+            
+            momentum = technical.get("momentum", {})
+            if momentum:
+                rsi = momentum.get("rsi6")
+                if rsi is not None:
+                    lines.append(f"RSI(6): {rsi} ({momentum.get('rsi_signal', '')})")
+                macd = momentum.get("macd_signal", "")
+                if macd:
+                    lines.append(f"MACD: {macd}")
+            
+            volatility = technical.get("volatility", {})
+            if volatility and "error" not in volatility:
+                lines.append(f"布林带位置: {volatility.get('boll_position', '-')}")
+            
+            sr = technical.get("support_resistance", {})
+            if sr and "error" not in sr:
+                lines.append(
+                    f"支撑位: {sr.get('nearest_support', '-')} "
+                    f"(距离 {sr.get('dist_to_support_pct', 0):.1f}%) | "
+                    f"阻力位: {sr.get('nearest_resistance', '-')} "
+                    f"(距离 {sr.get('dist_to_resistance_pct', 0):.1f}%)"
+                )
+            
+            lines.append(
+                f"综合技术评级: {technical.get('overall_rating', '-')} "
+                f"(评分: {technical.get('overall_score', 0):.1f})"
+            )
+
+        # === 行业影响评估 ===
+        industry = result.get("industry_impact")
+        if industry:
+            lines.extend(["", "【行业影响评估】"])
+            lines.append(f"所属行业: {industry.get('industry', '-')}")
+            lines.append(f"影响方向: {industry.get('impact_direction', '-')}")
+            lines.append(f"影响程度: {industry.get('impact_magnitude', '-')}")
+            lines.append(f"影响力评级: {industry.get('influence_level', '-')}")
+            lines.append(f"影响分数: {industry.get('impact_score', 0):.1f}/100")
+            
+            segments = industry.get("affected_segments", [])
+            if segments:
+                lines.append(f"受影响环节: {', '.join(segments)}")
+            
+            chain = industry.get("chain_reaction", "")
+            if chain:
+                lines.append(f"产业链传导: {chain}")
+            
+            lines.append(f"影响时间维度: {industry.get('time_horizon', '-')}")
+            lines.append(f"评估置信度: {industry.get('confidence', 0):.0%}")
+
+        # === 操作建议（基于实时数据） ===
+        if quote and linkage and linkage.get("is_related"):
+            lines.extend(self._format_trading_advice(quote, trend, sentiment))
+
+        # === 不确定性说明 ===
         lines.extend([
             "",
             "【不确定性说明】",
@@ -901,3 +1138,66 @@ class EventAnalyzer:
             lines.append(f"  • {risk}")
 
         return "\n".join(lines)
+
+    def _format_trading_advice(
+        self,
+        quote: dict[str, Any],
+        trend: dict[str, Any] | None,
+        sentiment: str,
+    ) -> list[str]:
+        """格式化操作建议。
+
+        Args:
+            quote: 行情数据。
+            trend: 走势数据。
+            sentiment: 情绪判断。
+
+        Returns:
+            格式化后的文本行列表。
+        """
+        lines = ["", "【操作建议】"]
+
+        # 基于技术面的简单建议
+        advice_parts = []
+
+        if trend:
+            close = quote.get("close", 0)
+            ma5 = trend.get("ma5", 0)
+            ma10 = trend.get("ma10", 0)
+            ma20 = trend.get("ma20", 0)
+            change_5d = trend.get("change_5d_pct", 0)
+            vol_ratio = trend.get("volume_ratio", 1.0)
+
+            # 趋势判断
+            if close > ma5 > ma10 > ma20:
+                advice_parts.append("技术形态：多头排列，趋势向上")
+            elif close < ma5 < ma10 < ma20:
+                advice_parts.append("技术形态：空头排列，趋势向下")
+            elif close > ma20:
+                advice_parts.append("技术形态：股价在20日均线上方，中期趋势尚可")
+            else:
+                advice_parts.append("技术形态：股价在20日均线下方，中期偏弱")
+
+            # 量能判断
+            if vol_ratio > 1.5:
+                advice_parts.append(f"量能状态：放量（量比{vol_ratio:.1f}），资金关注度提升")
+            elif vol_ratio < 0.8:
+                advice_parts.append(f"量能状态：缩量（量比{vol_ratio:.1f}），交投清淡")
+
+            # 结合事件情绪的简单建议
+            if sentiment in ("利好", "强烈利好"):
+                if close > ma5:
+                    advice_parts.append("事件驱动：利好+股价站上短期均线，可关注回调低吸机会")
+                else:
+                    advice_parts.append("事件驱动：利好但股价偏弱，需观察资金是否认可")
+            elif sentiment in ("利空", "强烈利空"):
+                if close < ma5:
+                    advice_parts.append("事件驱动：利空+股价走弱，注意风险控制")
+                else:
+                    advice_parts.append("事件驱动：利空但股价偏强，或已部分消化")
+
+        for part in advice_parts:
+            lines.append(f"• {part}")
+
+        lines.append("⚠️ 以上建议仅为技术面+事件面简单结合，不构成投资建议")
+        return lines
