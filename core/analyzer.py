@@ -9,6 +9,8 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
+from core.agents.debate_manager import DebateManager
+from core.agents.schemas import SignalOutput, SignalLevel, aggregate_signals
 from core.conflict_resolver import ConflictResolver, Conclusion
 from core.dynamic_analyzer import AnalysisHorizon, DynamicAnalyzer
 from core.event_time_extractor import EventTimeExtractor
@@ -45,6 +47,7 @@ class EventAnalyzer:
         resource_classifier: ResourceClassifier | None = None,
         thinking_model_store: ThinkingModelStore | None = None,
         conflict_resolver: ConflictResolver | None = None,
+        debate_manager: DebateManager | None = None,
     ) -> None:
         """初始化分析器。
 
@@ -54,12 +57,14 @@ class EventAnalyzer:
             resource_classifier: 资源分类器。
             thinking_model_store: 思维模式存储。
             conflict_resolver: 冲突消解器。
+            debate_manager: 多空辩论管理器，为 None 时自动创建。
         """
         self.llm = llm or LLMFactory.create()
         self.rag = rag_pipeline or RAGPipeline()
         self.classifier = resource_classifier or ResourceClassifier(llm=self.llm)
         self.thinking_store = thinking_model_store or ThinkingModelStore()
         self.conflict_resolver = conflict_resolver or ConflictResolver()
+        self.debate_manager = debate_manager or DebateManager(llm=self.llm)
         self.dynamic = DynamicAnalyzer()
         self.realtime_enricher = RealTimeDataEnricher()
         self.stock_linker = StockEventLinker(llm=self.llm)
@@ -195,7 +200,24 @@ class EventAnalyzer:
                 analysis_input, strategy, thinking_models, use_rag=use_rag
             )
 
-            # 【Step 7】构建结论
+            # 【Step 10】多空辩论（新增）
+            debate_result = None
+            try:
+                debate_result = self.debate_manager.debate(
+                    event_text=event_text,
+                    classify_result=classification,
+                    predict_result=impact,
+                    technical_result=technical_analysis,
+                    industry_result=industry_impact,
+                )
+                logger.info(
+                    f"多空辩论完成: 建议={debate_result.recommendation}, "
+                    f"置信度={debate_result.confidence}"
+                )
+            except Exception as e:
+                logger.warning(f"多空辩论失败: {e}")
+
+            # 【Step 11】构建结论
             new_conclusion = Conclusion(
                 content=classification.get("summary", ""),
                 confidence=classification.get("confidence", 0.5),
@@ -204,7 +226,7 @@ class EventAnalyzer:
                 source="event_analysis",
             )
 
-            # 【Step 8】冲突检测与消解
+            # 【Step 12】冲突检测与消解
             conflict_analysis = None
             if check_conflicts:
                 conflict_analysis = self._check_conflicts(new_conclusion)
@@ -217,7 +239,7 @@ class EventAnalyzer:
             else:
                 self.conflict_resolver.save_conclusion(new_conclusion)
 
-            # 【Step 9】置信度校准
+            # 【Step 13】置信度校准
             raw_confidence = classification.get("confidence", 0.5)
             calibrated_confidence = self._calibrate_confidence(
                 raw_confidence=raw_confidence,
@@ -245,6 +267,7 @@ class EventAnalyzer:
                 },
                 "technical_analysis": technical_analysis,
                 "industry_impact": industry_impact,
+                "debate": debate_result.to_dict() if debate_result else None,
                 # 关联性分析结果
                 "linkage": linkage,
                 # 其他字段
